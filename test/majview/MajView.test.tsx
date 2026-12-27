@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import MajView, { MajViewHost, type MajViewProps } from '../../src';
 import { Transport } from '../../src/core/audio.js';
+import { ARROW_SEEK_SEC, KEY_FAST_RATE, LONG_PRESS_MS } from '../../src/core/gestures.js';
 
 const board = vi.hoisted(() => ({ render: vi.fn(), setChart: vi.fn(), destroy: vi.fn() }));
 const create = vi.hoisted(() => vi.fn(async () => board));
@@ -287,6 +288,65 @@ function useLocalTrack(duration: number) {
   return vi.spyOn(Transport, 'load').mockImplementation(async (context, _url, chart, settings) =>
     new Transport(context, { duration }, {}, chart, settings));
 }
+
+function rightArrow(target: EventTarget, type: 'keydown' | 'keyup', prevented = false) {
+  const event = new KeyboardEvent(type, { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
+  if (prevented) event.preventDefault();
+  target.dispatchEvent(event);
+}
+
+it('does not seek when an input owns the arrow keys or a control handles the release', async () => {
+  const load = useLocalTrack(30);
+  const input = document.body.appendChild(document.createElement('input'));
+  try {
+    await act(async () => root.render(
+      <MajView {...props} replay={replay} judgeArea shortcuts command={{ type: 'playPause', key: 1 }} />,
+    ));
+    const transport = await load.mock.results[0].value;
+    expect(transport.playing).toBe(true);
+    const start = transport.time;
+    input.focus();
+    act(() => { rightArrow(input, 'keydown'); rightArrow(input, 'keyup'); });
+    expect(transport.time).toBe(start);
+    input.blur();
+    act(() => { rightArrow(window, 'keydown'); rightArrow(window, 'keyup', true); });
+    expect(transport.time).toBe(start);
+    act(() => { rightArrow(window, 'keydown'); rightArrow(window, 'keyup'); });
+    expect(transport.time).toBeCloseTo(start + ARROW_SEEK_SEC);
+  } finally {
+    input.remove();
+    load.mockRestore();
+  }
+});
+
+it.each([false, true])('cleans up a held arrow when focus moves to a radio (fast-forward active: %s)', async (held) => {
+  const load = useLocalTrack(30);
+  const radio = document.body.appendChild(document.createElement('input'));
+  radio.type = 'radio';
+  try {
+    await act(async () => root.render(
+      <MajView {...props} replay={replay} judgeArea shortcuts rate={1.5} command={{ type: 'playPause', key: 1 }} />,
+    ));
+    const transport = await load.mock.results[0].value;
+    const start = transport.time;
+    expect(transport.playing).toBe(true);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    act(() => rightArrow(window, 'keydown'));
+    if (held) {
+      act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+      expect(transport.rate).toBe(KEY_FAST_RATE);
+    }
+    radio.focus();
+    act(() => rightArrow(radio, 'keyup'));
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+    expect(transport.rate).toBe(1.5);
+    expect(transport.time).toBe(start);
+  } finally {
+    vi.useRealTimers();
+    radio.remove();
+    load.mockRestore();
+  }
+});
 
 it.each(['seek', 'gesture'])('stops the player and host at the replay end on %s', async (mode) => {
   const load = useLocalTrack(10);

@@ -1534,6 +1534,8 @@ function Player({
         actionsRef.current.restoreSpeed();
         return;
       }
+      // 按住期间焦点可能已移到表单控件。先结束快放，再跳过控件接管的松键。
+      if (event.defaultPrevented || isTyping(event.target)) return;
       const transport = transportRef.current;
       // 暂停时是 keydown 的 0.01 秒步进，这里不重复处理
       if (!transport?.playing) return;
