@@ -255,7 +255,8 @@ export class Board {
     /** 隐藏所有音符（编辑器里的开关 / 按住 Alt） */
     this.hideNotes = false;
   }
-  setChart(chart, settings) {
+  setChart(chart, settings, onlineReplay = false) {
+    this.onlineReplay = onlineReplay;
     this.chart = chart;
     this.settings = settings;
     this.index = displayIndex(chart.notes, settings, gameFrameRate(chart), !!chart.autoplayFrameRate);
@@ -320,10 +321,13 @@ export class Board {
         const { counts, totals, classic, deluxe, dxScore } = scoreAt(this.scores, count);
         if (this.comboValue) this.comboValue.textContent = combo ? String(combo) : '';
         if (this.counter) writeCounter(this.counter, COUNTER_KINDS.map((name, i) => [name, counts[i] + '/' + totals[i]]));
+        // During play the Game HUD truncates. Once all notes in an online
+        // replay settle, use the same precision as the individual score page.
+        const final = this.onlineReplay && count === this.scores.length;
         if (this.summary) writeCounter(this.summary, [
           ['All', count + '/' + this.scores.length],
-          ['FiNALE', (Math.floor(classic * 100) / 100).toFixed(2) + '%'],
-          ['DELUXE', (displayedDeluxe(deluxe, this.scores[count - 1]?.score, totals) / 10000).toFixed(4) + '%'],
+          ['FiNALE', (final ? classic.toFixed(4) : (Math.floor(classic * 100) / 100).toFixed(2)) + '%'],
+          ['DELUXE', (final ? deluxe : displayedDeluxe(deluxe, this.scores[count - 1]?.score, totals) / 10000).toFixed(4) + '%'],
           ...(this.chart.replay ? [['DX Score', String(dxScore)]] : []),
         ]);
         this.lastCount = count;

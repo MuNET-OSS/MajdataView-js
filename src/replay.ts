@@ -20,12 +20,13 @@ export async function resolveReplayChart(
   playRecordId: string,
   { apiBase, skinBase, signal }: ReplayChartOptions = {},
 ): Promise<MajViewProps> {
-  const { base, level, metadata, resources } = await lookupReplay(playRecordId, apiBase, signal);
+  const { base, score, level, metadata, resources } = await lookupReplay(playRecordId, apiBase, signal);
   if (typeof metadata?.title !== 'string') throw Error('回放缺少谱面信息');
   if (!resources?.maidata?.url || !resources.track?.url) throw Error('回放缺少谱面或音频文件');
   return {
     playRecordId,
     replayApiBase: base,
+    replayTapCounts: score.judge_style === 0 ? score.detail?.tap : undefined,
     skinBase,
     level,
     title: metadata.title,

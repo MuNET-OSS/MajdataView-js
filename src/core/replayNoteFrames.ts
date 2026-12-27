@@ -1,5 +1,6 @@
-import { firstSample, frameAtOrAfter, type ReplayEvent } from './replay';
-import { replayAppearance } from './timeline.js';
+import { firstSample, type ReplayEvent } from './replay';
+import type { ReplayClock } from './replayClock';
+import { noteSpeed, replayAppearance } from './timeline.js';
 
 /** The final held state and the consumable press edges of one Game update. */
 export class NoteFrame {
@@ -9,18 +10,20 @@ export class NoteFrame {
   private index = 0;
   time = 0;
   skipped = 0;
+  delta = 0;
   next = Infinity;
 
   private readonly events: readonly ReplayEvent[];
-  private readonly fps: number;
+  private readonly clock: ReplayClock;
 
-  constructor(events: readonly ReplayEvent[], fps: number) {
+  constructor(events: readonly ReplayEvent[], clock: ReplayClock) {
     this.events = events;
-    this.fps = fps;
+    this.clock = clock;
   }
 
   advance(time: number) {
-    const index = Math.round(time * this.fps);
+    const index = this.clock.frameAtOrAfter(time);
+    this.delta = f32(this.clock.anchored ? time - this.clock.timeAt(index - 1) : 1 / this.clock.fps);
     this.skipped = index - this.index - 1;
     this.index = index;
     this.time = time;
@@ -28,9 +31,9 @@ export class NoteFrame {
     this.clicks.clear();
     while (this.event < this.events.length) {
       const e = this.events[this.event];
-      const at = frameAtOrAfter(e.time, this.fps);
+      const at = this.clock.frameAtOrAfter(e.time);
       if (at > index) {
-        this.next = at / this.fps;
+        this.next = this.clock.timeAt(at);
         break;
       }
       this.event++;
@@ -54,7 +57,7 @@ export class NoteFrame {
     }
   }
 
-  wake(time = (this.index + 1) / this.fps) {
+  wake(time = this.clock.timeAt(this.index + 1)) {
     if (time > this.time && time < this.next) this.next = time;
   }
 }
@@ -85,7 +88,7 @@ export function addReleaseFrames(seconds: number, step: number, count: number) {
  * completed slot is the next one rented, so members of a Touch group can
  * be visited in a different order from the chart. Jump over idle frames. */
 export function sampleNoteFrames<T extends TimedNote>(
-  notes: T[], events: ReplayEvent[], fps: number, create: (note: T) => Visit,
+  notes: T[], events: ReplayEvent[], clock: ReplayClock, create: (note: T) => Visit, tapSpeed = 7.5,
 ) {
   if (!notes.length) return;
   // SettingDefaults.Debug on desktop, in NoteManager.OnPreUpdate order.
@@ -93,11 +96,12 @@ export function sampleNoteFrames<T extends TimedNote>(
     capacity, cursor: 0, free: [] as number[], slots: [] as (Visit | undefined)[],
     pending: [] as { appear: number; spawn: number; visit: Visit }[],
   }));
-  const frame = new NoteFrame(events, fps);
-  const start = (Math.floor((notes[0].time - 2) * fps) + 1) / fps;
+  const frame = new NoteFrame(events, clock);
+  const start = firstSample(notes[0].time - 2, clock, (at) => at > notes[0].time - 2);
+  const scroll = noteSpeed(tapSpeed);
   for (const n of notes) {
-    const appear = replayAppearance(n);
-    const spawn = appear < start ? start : firstSample(appear - 0.15, fps, (at) => f32(at - appear) > f32(-0.15));
+    const appear = replayAppearance(n, scroll);
+    const spawn = appear < start ? start : firstSample(appear - 0.15, clock, (at) => f32(at - appear) > f32(-0.15));
     pools[poolOf[n.kind]].pending.push({ appear, spawn, visit: create(n) });
   }
   for (const pool of pools) pool.pending.sort((a, b) => a.appear - b.appear);

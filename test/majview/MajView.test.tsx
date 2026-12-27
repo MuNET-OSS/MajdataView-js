@@ -529,3 +529,24 @@ it.each(['resample', 'replace'])('keeps pending audio only for the same replay (
     load.mockRestore();
   }
 });
+
+it('reports the independently computed score on load and on resampling without downloading IO again', async () => {
+  const playRecordId = '126789abcdef012345678abc';
+  const request = vi.fn(async () => Response.json({
+    play_record_id: playRecordId, records: [{ version: 1, state: 1, inputId: 0, timestampMs: 1149 }],
+  }));
+  vi.stubGlobal('fetch', request);
+  const result = vi.fn();
+  const show = (replayFrameRate?: number) => act(async () => root.render(
+    <MajView {...props} playRecordId={playRecordId} chartText={'&first=1\n&inote_1=(120){4}1,'}
+      onReplayResult={result} replayFrameRate={replayFrameRate} />,
+  ));
+  await show();
+  expect(board.setChart.mock.lastCall![2]).toBe(true);
+  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 0, dx: 50, classic: 50, comboState: 1 }));
+  await show(30);
+  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 0, dx: 0, classic: 0, comboState: 0 }));
+  await show();
+  expect(result).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledOnce();
+});

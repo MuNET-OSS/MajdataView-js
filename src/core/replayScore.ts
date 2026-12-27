@@ -69,28 +69,53 @@ export function replayAccuracy(score: ReplayScore | undefined, totals: readonly 
   };
 }
 
-/** Ten-thousandths of a percentage point as displayed by Game's ObjectCounter. */
-export function displayedDeluxe(rate: number, score: ReplayScore | undefined, totals: readonly number[]) {
-  const scaled = rate * 10000;
-  if (!score?.deluxeBonus || !totals[BREAK] || Math.abs(scaled - Math.round(scaled)) > 2 * Number.EPSILON * scaled)
-    return Math.floor(scaled);
+const DECIMAL_SCALE = 10n ** 28n;
 
-  // Near a truncation boundary, reproduce the two Decimal divisions at
-  // 28 places. Addition keeps the greater of the two fractional scales.
-  const maxBase = BigInt(maxBaseScore(totals)), maxBonus = 10000n * BigInt(totals[BREAK]);
-  let scale = 10n ** 28n;
-  let base = (BigInt(score.base) * scale + maxBase / 2n) / maxBase;
-  let bonus = (BigInt(score.deluxeBonus) * scale + maxBonus / 2n) / maxBonus;
+// All ObjectCounter ratios fit Decimal's 96-bit coefficient at scale 28.
+// Each division rounds independently, with a midpoint going to the even digit.
+function decimalRatio(points: number, total: number) {
+  if (!points) return 0n;
+  const numerator = BigInt(points) * DECIMAL_SCALE, denominator = BigInt(total);
+  const quotient = numerator / denominator, twiceRemainder = 2n * (numerator % denominator);
+  return twiceRemainder > denominator || (twiceRemainder === denominator && quotient % 2n === 1n)
+    ? quotient + 1n : quotient;
+}
+
+function gamePercent(base: bigint, bonus = 0n) {
+  if (!base && !bonus) return 0;
+  // Decimal division strips trailing zeros. Addition preserves the larger
+  // scale, even when the sum itself has more trailing zeros.
+  let scale = DECIMAL_SCALE;
   while (scale > 1n && base % 10n === 0n && bonus % 10n === 0n) {
     base /= 10n;
     bonus /= 10n;
     scale /= 10n;
   }
-  // Fit the percentage into Decimal's 96-bit coefficient before ToDouble.
+  // Multiplying by 100 can require dropping one or both of the added zeros.
   let percent = (base + bonus) * 100n;
   while (percent >= (1n << 96n)) {
     percent /= 10n;
     scale /= 10n;
   }
-  return Math.floor(Number(percent) / Number(scale) * 10000);
+  // Decimal.ToDouble converts the low 64 and high 32 bits separately.
+  const low = Number(BigInt.asUintN(64, percent)), high = Number(percent >> 64n);
+  return (low + high * 2 ** 64) / Number(scale);
+}
+
+/** Match the doubles uploaded by Game's ObjectCounter.UpdateAccRate and GetPlayRecord. */
+export function gameAccuracy(score: ReplayScore | undefined, totals: readonly number[]) {
+  const maxBase = maxBaseScore(totals);
+  if (!score || !maxBase) return { classic: 0, deluxe: 0 };
+  const base = decimalRatio(score.base, maxBase);
+  const classic = score.classicBonus ? decimalRatio(score.base + score.classicBonus, maxBase) : base;
+  const bonus = decimalRatio(score.deluxeBonus, (totals[BREAK] * 100 || 1) * 100);
+  return { classic: gamePercent(classic), deluxe: gamePercent(base, bonus) };
+}
+
+/** Ten-thousandths of a percentage point as displayed by Game's ObjectCounter. */
+export function displayedDeluxe(rate: number, score: ReplayScore | undefined, totals: readonly number[]) {
+  const scaled = rate * 10000;
+  if (!score?.deluxeBonus || !totals[BREAK] || Math.abs(scaled - Math.round(scaled)) > 2 * Number.EPSILON * scaled)
+    return Math.floor(scaled);
+  return Math.floor(gameAccuracy(score, totals).deluxe * 10000);
 }

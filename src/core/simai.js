@@ -1099,5 +1099,5 @@ export function compileChart(fields, difficulty) {
   // The seek bar's timeline draws one label per BPM change and one tick per comma, so the
   // comma timing points go out with the notes, shifted like the notes are.
   const commaTimings = parsed.commaTimings.map((timing) => ({ ...timing, time: timing.time + offset }));
-  return { notes, warnings, firstBpm, last: notes.reduce((end, n) => Math.max(end, n.end), 0), commaTimings };
+  return { notes, warnings, firstBpm, offset, last: notes.reduce((end, n) => Math.max(end, n.end), 0), commaTimings };
 }

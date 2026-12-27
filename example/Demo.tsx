@@ -89,7 +89,7 @@ export default function Demo() {
               value={frameRate ?? ''}
               onChange={(e) => setFrameRate(e.target.value ? Number(e.target.value) : undefined)}
             >
-              <option value="">按事件</option>
+              <option value="">{song.replayTapCounts ? "自动校准" : "按输入时间"}</option>
               {[59.94, 60, 90, 120, 144, 165, 240].map((hz) =>
                 <option key={hz} value={hz}>{hz} Hz</option>)}
             </select>

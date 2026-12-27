@@ -1,3 +1,5 @@
+import { createReplayClock, detectReplayClock, type ReplayClock } from './replayClock';
+
 // MajdataPlay IORecorder v1 uses physical zones (with C merged), on the music clock.
 // Different mmfcapi builds use milliseconds or TimeSpan ticks. Only the field name selects the unit.
 type InputFields = { version: number; inputId: number; state: number };
@@ -31,8 +33,11 @@ export interface ReplayInputs {
   events: ReplayEvent[];
   byInput: ReplayEvent[][];
   presses: ReplayPress[][];
-  /** Optional Game update rate. The recording itself has no frame boundaries. */
+  /** Optional fixed-rate override. Otherwise only use a frame clock for frame-aligned IO. */
   frameRate?: number;
+  clock?: ReplayClock;
+  /** Game TapSpeed only affects when the judgment pool rents a slot. */
+  tapSpeed?: number;
 }
 
 export interface ReplayJudgement {
@@ -72,23 +77,24 @@ export function frameAtOrAfter(time: number, fps: number): number {
 }
 
 /** First sampled time satisfying a monotone Game comparison on the single-precision clock. */
-export function firstSample(near: number, fps: number, reached: (seconds: number) => boolean): number {
-  const frame = frameAtOrAfter(near, fps);
+export function firstSample(near: number, clock: number | ReplayClock, reached: (seconds: number) => boolean): number {
+  const frame = typeof clock === 'number' ? frameAtOrAfter(near, clock) : clock.frameAtOrAfter(near);
+  const timeAt = typeof clock === 'number' ? (index: number) => index / clock : clock.timeAt;
   // Float rounding or a strict inequality can move the transition to either
   // side of the nominal frame. Bracket it without replaying empty frames.
   let lo = frame - 1, hi = frame;
   for (let span = 1; ; span *= 2) {
     if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi)) throw Error('回放判定时间超出可采样范围');
-    if (!reached(Math.fround(lo / fps)) && reached(Math.fround(hi / fps))) break;
+    if (!reached(Math.fround(timeAt(lo))) && reached(Math.fround(timeAt(hi)))) break;
     lo = frame - span;
     hi = frame + span;
   }
   while (hi - lo > 1) {
     const mid = lo + Math.floor((hi - lo) / 2);
-    if (reached(Math.fround(mid / fps))) hi = mid;
+    if (reached(Math.fround(timeAt(mid)))) hi = mid;
     else lo = mid;
   }
-  return hi / fps;
+  return timeAt(hi);
 }
 
 const RECORD_SIZE = 6;
@@ -150,9 +156,6 @@ export function decodeReplay(data: ReplayData, unit: 'ms' | 'ticks' = 'ms'): Rep
 
 /** Build once per play. Preserve release / re-press order at the same timestamp. */
 export function indexReplay(source: readonly ReplayEvent[], frameRate?: number): ReplayInputs {
-  if (frameRate !== undefined && (!Number.isFinite(frameRate) || frameRate < 1 || frameRate > 1000)) {
-    throw Error('回放判定帧率须在 1 到 1000 Hz 之间');
-  }
   const events: ReplayEvent[] = [];
   const byInput = Array.from({ length: 256 }, (): ReplayEvent[] => []);
   const presses = Array.from({ length: 256 }, (): ReplayPress[] => []);
@@ -166,7 +169,8 @@ export function indexReplay(source: readonly ReplayEvent[], frameRate?: number):
     if (state) spans.push({ start: time, end: Infinity });
     else spans[spans.length - 1].end = time;
   }
-  return { events, byInput, presses, frameRate };
+  const clock = frameRate === undefined ? detectReplayClock(events) : createReplayClock([], frameRate);
+  return { events, byInput, presses, frameRate, clock };
 }
 
 export class ReplayRequestError extends Error {

@@ -3,10 +3,12 @@ import {
   decodeReplay, indexReplay, isIndividualPlay, loadReplay, lookupReplay,
   type OnlinePlayRecord, type ReplayEvent, type ReplayJudgement,
 } from '../src/core/replay';
+import { gradeNames, type TapCounts } from '../src/core/replayCalibration';
 import { withReplay } from '../src/core/replayChart';
 import { compileChart, readMaidata } from '../src/core/simai.js';
-import { scoreAt, scoreTimeline } from '../src/core/timeline.js';
+import { scoreAt, scoreCategory, scoreTimeline } from '../src/core/timeline.js';
 
+const categories = ['tap', 'hold', 'slide', 'touch', 'break'] as const;
 interface Score {
   id: string;
   hasRecord: boolean;
@@ -14,6 +16,8 @@ interface Score {
   acc: { dx: number; classic: number };
   dxScore: number;
   comboState: number;
+  detail?: Partial<Record<typeof categories[number], TapCounts>> | null;
+  judge_style?: number | null;
 }
 type Step = Pick<ReplayJudgement, 'grade' | 'time' | 'headGrade' | 'slideProgress'> & {
   kind: string;
@@ -45,22 +49,26 @@ export function compareTrace(actual: Trace, expected: Trace) {
   return { first, different };
 }
 
-export function checkPlay(score: Score, level: number, text: string, events: ReplayEvent[], frameRate?: number) {
+export function checkPlay(score: Score, level: number, text: string, events: ReplayEvent[], frameRate?: number, inputOnly = false) {
   if (!isIndividualPlay(score) || !score.levelHash ||
     !Number.isSafeInteger(score.dxScore) || !Number.isInteger(score.comboState) ||
     !Number.isFinite(score.acc?.dx) || !Number.isFinite(score.acc?.classic)) throw Error('缺少单次游玩的完整成绩');
   const original = compileChart(readMaidata(text), level);
-  const { notes } = withReplay(original, indexReplay(events, frameRate));
+  const inputs = indexReplay(events, frameRate);
+  const reference = !inputOnly && score.judge_style === 0 ? score.detail?.tap : undefined;
+  const { notes, timing } = withReplay(original, inputs, reference);
   const timeline = scoreTimeline(notes);
   const final = scoreAt(timeline, timeline.length);
   const trace: Trace = { levelHash: score.levelHash, notes: new Array(notes.length) };
   const grades = Array<number>(15).fill(0);
+  const counts = categories.map(() => Array<number>(15).fill(0));
   let slides = 0, arrowChanges = 0;
   for (const { index, time, score: { combo, dxScore } } of timeline) {
     const { kind, judgement } = notes[index];
     const { grade, headGrade, slideProgress } = judgement;
     trace.notes[index] = { kind, time, grade, headGrade, slideProgress, combo, dxScore };
     grades[grade]++;
+    counts[scoreCategory(notes[index])][grade]++;
     if (kind === 'slide') slides++;
     arrowChanges += slideProgress?.length ?? 0;
   }
@@ -68,15 +76,28 @@ export function checkPlay(score: Score, level: number, text: string, events: Rep
   const computed = { dxScore: final.dxScore, comboState: final.comboState, dx: final.deluxe, classic: final.classic };
   const scoreMatched = recorded.dxScore === computed.dxScore && recorded.comboState === computed.comboState &&
     Math.abs(recorded.dx - computed.dx) < 1e-8 && Math.abs(recorded.classic - computed.classic) < 1e-8;
+  const exactScoreMatched = scoreMatched && recorded.dx === computed.dx && recorded.classic === computed.classic;
+  const detailDifferences = score.detail == null ? undefined : categories.flatMap((category, i) =>
+    gradeNames.flatMap((grade, j) => {
+      const recorded = score.detail?.[category]?.[grade], computed = counts[i][j];
+      return recorded === computed ? [] : [{ category, grade, recorded, computed }];
+    }));
+  const detailMatched = detailDifferences ? detailDifferences.length === 0 : null;
+  const calibration = timing && {
+    source: 'detail.tap', offsetMs: timing.offsetMs, tapSpeed: timing.tapSpeed, adjustedFrames: timing.frames.length,
+    maxAdjustmentMs: timing.frames.reduce((max, f) => Math.max(max, Math.abs(f.estimated - f.recorded) * 1000), 0),
+  };
   const report = {
-    frameRate: frameRate ?? null, inputs: events.length, notes: notes.length, slides, arrowChanges, grades,
+    frameRate: frameRate ?? null, observedRate: inputs.clock?.anchored ? inputs.clock.fps : null,
+    calibration, detailMatched, detailDifferences, exactScoreMatched,
+    inputs: events.length, notes: notes.length, slides, arrowChanges, grades,
     warnings: original.warnings.length, lastCombo: final.combo, maxCombo: final.maxCombo, recorded, computed, scoreMatched,
   };
   return { trace, report };
 }
 
 /** Use a saved /record response when the score and chart APIs are available separately. */
-export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: number, recording?: OnlinePlayRecord) {
+export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: number, recording?: OnlinePlayRecord, inputOnly = false) {
   if (!/^https?:\/\//i.test(apiBase)) throw Error('命令行需要完整的 HTTP 或 HTTPS API 地址');
   if (recording !== undefined && (typeof recording?.play_record_id !== 'string'
     || recording.play_record_id.toLowerCase() !== id.toLowerCase())) throw Error('游玩 ID 不一致');
@@ -86,5 +107,5 @@ export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: n
   if (!resources?.maidata?.url) throw Error('缺少回放谱面');
   const response = await fetch(new URL(resources.maidata.url, base + '/'), { signal });
   if (!response.ok) throw Error('谱面文本读取失败 (' + response.status + ')');
-  return checkPlay(score, level, await response.text(), events, frameRate);
+  return checkPlay(score, level, await response.text(), events, frameRate, inputOnly);
 }

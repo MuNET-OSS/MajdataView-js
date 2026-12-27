@@ -21,12 +21,13 @@ import MajViewAnalyzer from './MajViewAnalyzer';
 import { buildWaveform } from './core/visualizer.js';
 import MajViewVisualizer, { type SpectrumAnalysis, type VisualizerHandle } from './MajViewVisualizer';
 import { AURORA_DEFAULTS, downsample } from './core/spectrum.js';
-import { scoreTimeline, upperBound } from './core/timeline.js';
+import { scoreAt, scoreTimeline, upperBound } from './core/timeline.js';
 import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, ARROW_SEEK_SEC, ARROW_STEP_SEC, BRIGHT_DRAG_PX, KEY_FAST_RATE, LONG_PRESS_MS, SCRUB_SLOP_PX, TAP_SLOP_PX, VERTICAL_SLOP_PX, VOLUME_DRAG_PX, seekTarget } from './core/gestures.js';
 import { createPerf, perfForced } from './core/perf.js';
 import { loadChartText } from './core/chartCache';
 import { VideoSync } from './core/videoSync';
 import { decodeReplay, indexReplay, loadReplay, type ReplayData, type ReplayInputs } from './core/replay';
+import type { ReplayTiming, TapCounts } from './core/replayCalibration';
 import { withAutoplay, withReplay } from './core/replayChart';
 import { clamp } from './core/geometry.js';
 import { loadSettings, saveSettings, type ViewSettings } from './core/settings';
@@ -48,7 +49,7 @@ function mark(name: string) {
   }
 }
 
-type Chart = ReturnType<typeof compileChart> & { replay?: ReplayInputs; autoplayFrameRate?: number };
+type Chart = ReturnType<typeof compileChart> & { replay?: ReplayInputs; timing?: ReplayTiming; autoplayFrameRate?: number };
 /** loading：加载谱面；ready：可以播放；buffering：第一次播放，正在下载音乐；error：失败 */
 type Status = 'loading' | 'ready' | 'buffering' | 'error';
 
@@ -98,7 +99,7 @@ function formatClock(seconds: number) {
  * 空难度也要能听音乐、看视频、看波形（测 BPM 用），所以给一个没有音符的空谱面。
  * clockTimes / chartStart / chartDuration 都已经能处理空 notes。
  */
-const EMPTY_CHART: Chart = { notes: [], warnings: [], firstBpm: 120, last: 0, commaTimings: [] };
+const EMPTY_CHART: Chart = { notes: [], warnings: [], firstBpm: 120, offset: 0, last: 0, commaTimings: [] };
 
 /** 允许空难度时，难度字段为空就直接用空谱面，不当成错误 */
 function compileForView(text: string, level: number, allowEmpty: boolean): Chart {
@@ -124,6 +125,15 @@ export interface MarkRange {
   maxCombo: number;
 }
 
+export interface ReplayResult {
+  dx: number;
+  classic: number;
+  dxScore: number;
+  comboState: number;
+  /** Present only when v1 timing could be reconstructed from Tap counts. */
+  calibration?: { offsetMs: number; tapSpeed: number; adjustedFrames: number };
+}
+
 export interface MajViewProps {
   /** 皮肤、背景与音效的目录，默认 /majview/skin/。 */
   skinBase?: string;
@@ -146,7 +156,11 @@ export interface MajViewProps {
   replayApiBase?: string;
   /** 宿主提供的回放地址，返回 JSON 或 application/octet-stream。 */
   replayUrl?: string;
-  /** 按指定的 Game 更新频率（Hz）重算回放。省略时使用输入事件时间，与播放倍速无关。 */
+  /** 默认判定模式下单次游玩的 detail.tap。省略时仅从输入重算。 */
+  replayTapCounts?: TapCounts;
+  /** 重新计算结束后返回整局成绩，与当前播放位置无关。 */
+  onReplayResult?: (result: ReplayResult) => void;
+  /** 按指定的 Game 更新频率（Hz）重算回放。省略时自动识别录制帧。 */
   replayFrameRate?: number;
   /** 自动预览按 Game 更新帧结算，默认 60 Hz。传入回放时忽略此项。 */
   autoplayFrameRate?: number;
@@ -237,7 +251,7 @@ export default function MajView(props: MajViewProps) {
 
 function Player({
   chartUrl, chartText, trackUrl, videoUrl, title, artist, level, cover, onCoverError,
-  replay, replayUrl, playRecordId, replayApiBase, replayFrameRate, autoplayFrameRate = 60, onReplayError,
+  replay, replayUrl, playRecordId, replayApiBase, replayFrameRate, replayTapCounts, autoplayFrameRate = 60, onReplayError, onReplayResult,
   skinBase, settingsKey, mediaSession = true, active = true, jump, onMarkRange, onTime,
   settingsOpen: settingsOpenProp, onSettingsOpenChange, controlsHost, settingsHost, seekTo, command,
   onPlayingChange, showControls = true, showTimeline = false, timelineHost, showAnalyzer = false,
@@ -281,6 +295,10 @@ function Player({
   chartTextRef.current = chartText;
   const onReplayErrorRef = useRef(onReplayError);
   onReplayErrorRef.current = onReplayError;
+  const replayTapCountsRef = useRef(replayTapCounts);
+  replayTapCountsRef.current = replayTapCounts;
+  const onReplayResultRef = useRef(onReplayResult);
+  onReplayResultRef.current = onReplayResult;
   const replayFrameRateRef = useRef(replayFrameRate);
   replayFrameRateRef.current = replayFrameRate;
   const autoplayFrameRateRef = useRef(autoplayFrameRate);
@@ -288,6 +306,7 @@ function Player({
   const playRequest = useMemo(() => playRecordId == null ? null
     : { playRecordId, apiBase: replayApiBase }, [playRecordId, replayApiBase]);
   const replayRequest = replay == null ? replayUrl ?? playRequest : null;
+  const onlineReplay = !!playRequest && replayRequest === playRequest;
   /** 每帧上报时间给页面；走 ref 免得 frame() 的依赖里多一项 */
   const onTimeRef = useRef(onTime);
   onTimeRef.current = onTime;
@@ -698,7 +717,7 @@ function Player({
           try {
             const events = replay != null ? decodeReplay(replay) : await loadReplay(replayRequest!, signal);
             if (signal.aborted) return;
-            compiled = withReplay(compiled, indexReplay(events, replayFrameRateRef.current));
+            compiled = withReplay(compiled, indexReplay(events, replayFrameRateRef.current), replayTapCountsRef.current);
           } catch (cause) {
             if (!signal.aborted) failReplay(cause);
             return;
@@ -729,12 +748,13 @@ function Player({
    * 编辑器里每敲一下都要更新画面：只重编译并热换谱面。
    * 不重载音频、不回到开头、不动播放位置；编译失败（半句话）就保留上一版。
    */
-  const hotChartRef = useRef({ chartText, replayFrameRate, autoplayFrameRate });
+  const hotChartRef = useRef({ chartText, replayFrameRate, replayTapCounts, autoplayFrameRate });
   useEffect(() => {
     const textChanged = chartText !== undefined && hotChartRef.current.chartText !== chartText;
-    const samplingChanged = !Object.is(hotChartRef.current.replayFrameRate, replayFrameRate);
+    const samplingChanged = !Object.is(hotChartRef.current.replayFrameRate, replayFrameRate)
+      || hotChartRef.current.replayTapCounts !== replayTapCounts;
     const autoChanged = !Object.is(hotChartRef.current.autoplayFrameRate, autoplayFrameRate);
-    hotChartRef.current = { chartText, replayFrameRate, autoplayFrameRate };
+    hotChartRef.current = { chartText, replayFrameRate, replayTapCounts, autoplayFrameRate };
     const current = chartRef.current;
     if (!textChanged && !current) {
       // A pending download uses the latest rate. Retry a failed initial rate.
@@ -774,7 +794,7 @@ function Player({
       // Resample the same physical IO at the current media time, without a second download.
       try {
         const inputs = samplingChanged ? indexReplay(current.replay.events, replayFrameRate) : current.replay;
-        compiled = withReplay(compiled, inputs);
+        compiled = withReplay(compiled, inputs, replayTapCounts);
       } catch (cause) {
         failReplay(cause);
         return;
@@ -802,10 +822,20 @@ function Player({
       syncVideo(true);
       frame();
     }
-  }, [chartText, level, allowEmptyChart, replayFrameRate, autoplayFrameRate, error.replay, failReplay, playing, syncVideo, frame]);
+  }, [chartText, level, allowEmptyChart, replayFrameRate, replayTapCounts, autoplayFrameRate, error.replay, failReplay, playing, syncVideo, frame]);
 
   // 连击跳转按结算顺序定位。回放断连时也能跳到第 n 个音符。
   const scores = useMemo(() => chart ? scoreTimeline(chart.notes) as { time: number }[] : [], [chart]);
+
+  useEffect(() => {
+    if (!chart?.replay || chartRef.current !== chart || !onReplayResultRef.current) return;
+    const { deluxe, classic, dxScore, comboState } = scoreAt(scores, scores.length);
+    const { timing } = chart;
+    onReplayResultRef.current({
+      dx: deluxe, classic, dxScore, comboState,
+      calibration: timing && { offsetMs: timing.offsetMs, tapSpeed: timing.tapSpeed, adjustedFrames: timing.frames.length },
+    });
+  }, [chart, scores]);
 
   // 进度条上方的谱面密度：按 Seek 条的范围切 64 根柱，和 MajdataPlay 的 ChartAnalyzer 一致
   const analyzer = useMemo(
@@ -865,10 +895,10 @@ function Player({
   // 谱面和渲染器都好了才画出来
   useEffect(() => {
     if (!boardReady || !chart) return;
-    boardRef.current?.setChart(chart, settingsRef.current);
+    boardRef.current?.setChart(chart, settingsRef.current, onlineReplay);
     setStatus((previous) => previous === 'buffering' ? previous : 'ready');
     frame();
-  }, [boardReady, chart, frame]);
+  }, [boardReady, chart, frame, onlineReplay]);
 
   // 诊断：渲染器建好后打开逐帧计时，并把采集器挂到 window 方便外部读取
   useEffect(() => {
@@ -1099,7 +1129,7 @@ function Player({
     }
     if (board && chart) {
       // 流速变了要重新算每个音符出现的时间；其他设置下一帧直接生效
-      if (next.NoteSpeed !== previous.NoteSpeed || next.TouchSpeed !== previous.TouchSpeed) board.setChart(chart, next);
+      if (next.NoteSpeed !== previous.NoteSpeed || next.TouchSpeed !== previous.TouchSpeed) board.setChart(chart, next, onlineReplay);
       else board.settings = next;
     }
     frame();

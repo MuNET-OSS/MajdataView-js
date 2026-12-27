@@ -77,3 +77,12 @@ it('reports a missing reverse proxy without exposing the host HTML as a JSON err
   })));
   await expect(resolveReplayChart(id)).rejects.toThrow('反向代理');
 });
+
+it('only supplies Tap evidence for the supported default judge style', async () => {
+  const tap = { perfect: 10 };
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...score, detail: { tap }, judge_style: 0 })).mockResolvedValueOnce(Response.json(info))
+    .mockResolvedValueOnce(Response.json({ ...score, detail: { tap }, judge_style: 1 })).mockResolvedValueOnce(Response.json(info)));
+  expect((await resolveReplayChart(id)).replayTapCounts).toEqual(tap);
+  expect((await resolveReplayChart(id)).replayTapCounts).toBeUndefined();
+});

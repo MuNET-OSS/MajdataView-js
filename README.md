@@ -79,10 +79,20 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 - 按 MajdataPlay `IORecorder` v1 解释事件。音乐开始为零，预备时间可为负。mmfcapi 当前的 6 字节记录返回 `timestampMs`，旧版 11 字节记录返回 `timestampTicks`（每秒 10,000,000 tick）。View 按 JSON 字段名换算，也支持早期以 ticks 返回的 6 字节记录。`X-Record-Size` 只表示存储格式。缺少单位标记且被服务端按毫秒读取的历史数据无法自动纠正。
 - `state` 为 1 表示按下，为 0 表示松开。蓝色标记显示 33 个触区（A、B、合并的 C、D、E），黄色标记显示 8 个外键（128–135）。同一时刻允许松开后重新按下。功能键不判音符。
 - 播放、暂停、拖动、倍速和跳转共用媒体时钟。回放时 `jump.kind = 'combo'` 按第几个结算的音符定位，漏按后显示的连击数会重置。Answer 跟随谱面，判定音、长条持续音和消箭跟随输入。
-- 默认按事件时间判定，长条按连续按压区间估计覆盖率。Tap 可以使用同一时刻的第二次按下，Slide 只检查此时最终的触区状态。
+- 默认先检查输入的间隔、同帧顺序和周期。能识别游戏更新帧时，保留实际观测时刻，只在其间插入缺少的空帧。Tap 按同帧队列和对象池顺序消费按下，Hold 按相邻帧的实际时差累计松开时间，Slide 在触区完成后的下一帧判档。无法确认帧边界时按事件时间判定，长条按连续按压区间估计覆盖率。
 - 未传回放时，自动预览默认按 Game 的 60 Hz 更新顺序结算。可传 `autoplayFrameRate={120}` 对照其他帧率。Tap、Star、Touch 从目标前约 16.67 ms 开始检查自动判定，Slide 消完箭后保留终点引导星至下一次更新。谱面时间、音频节拍和编辑器刻度保持原值。
 - 已知 Game 更新频率时可传 `replayFrameRate={120}`，或在示例页切换「判定采样」。支持 1 到 1000 Hz，包含 59.94 等小数。以音乐起点为第 0 帧，按 Game 顺序采样输入、处理长条宽容期、消箭和延迟结算。切换采样复用原输入和当前播放位置，不改变倍速。
-- 回放只含输入。播放器使用桌面默认 Modern 判定、未镜像、无额外判定偏移、外键与触区分开计算。原机帧时序、自动音频校准、旋转和其他玩家设置未一并上传，指定更新频率时也可能与原成绩有差异。
+- 回放采用桌面 Modern 判定，外键和触区分开计算。每次结算按 Game 的整数权重累加分数，并按 ObjectCounter 的 Decimal 运算转换为双精度达成率。播放期间计数器使用游戏的截断规则。通过 `playRecordId` 加载的在线回放结算后，两种达成率都按网站精度四舍五入至四位小数。
+
+### 校准旧版输入
+
+`IORecorder` v1 保存输入状态和整数毫秒，无法记录每次更新的完整时钟、自动音频校准、流速、镜像或旋转。即使按键顺序相同，取整也可能让点击跨过判定边界。流速还会改变对象池槽位的复用顺序，影响同一帧里前一个音符超时和后一个音符检查输入的先后。
+
+`resolveReplayChart` 在 `judge_style === 0` 时传入当局的 `detail.tap`。如果由宿主提供数据，可以指定 `replayTapCounts={play.detail?.tap}`，省略时只按输入重算。`onReplayResult` 返回重算的 `dx`、`classic`、`dxScore` 和 `comboState`，成功校准时 `calibration` 还包含估算偏移、流速和细化的帧数。
+
+校准只使用普通 Tap 和星星头的 15 档数量。要求能识别观测帧、时间为整毫秒、至少有 64 个 Tap 且分档完整。先估计 ±100 ms 内的统一偏移，再从默认流速 7.5 开始按 0.25 步长试算 5–10 范围内的对象池顺序。临界输入只能在原始毫秒的取整范围内细化，同帧所有输入共享同一个时刻。每个候选都由判定引擎重新计算。分档不符、明确指定帧率、包含地雷或证据不足时保留仅输入结果。
+
+校准不会使用达成率、DX 分数、连击或其他四类分档。得到的时钟是一种与输入和 Tap 分布相容的估计。仅凭这些信息无法唯一确定原机设置或每个音符的原始判定。
 
 ### 整场核对
 
@@ -90,10 +100,14 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 ```sh
 pnpm replay:check "$PLAY_ID"
+pnpm replay:check "$PLAY_ID" --strict
+pnpm replay:check "$PLAY_ID" --input-only
 pnpm replay:check "$PLAY_ID" --api http://localhost:34613/api --fps 120 --trace view.json
 pnpm replay:check "$PLAY_ID" --fps 120 --record record.json --reference game.json
 ```
 
+- `--strict` 要求 `exactScoreMatched`、`detailMatched` 都为 true。两个整数、两种双精度达成率和五类音符的 75 个分档必须逐项相等。缺少分档的旧成绩会显示 `detailMatched: null`。
+- `observedRate` 是从实际帧估计的更新频率。报告的 `calibration` 仅在校准成功时出现。用 `--input-only` 可在同一条记录上关闭 Tap 校准，保留观测帧判定。
 - `--record` 接受已保存的同场 `/record` JSON，成绩和谱面仍从服务端获取。`--trace` 新建一份逐音符结果，省略玩家资料、游玩 ID 和原始输入。
 - `scoreMatched` 核对单次成绩的 `dxScore`、`comboState` 与两种达成率。达成率容差为 0.00000001 个百分点。`comboState` 表示未全连、FC、FC+、AP 或 AP+。末尾连击、最大连击和 0–14 档判定数量由 View 重算。
 - 服务端没有逐音符结算数据。提供独立的 `--reference` 后，`comparison` 才会逐项核对判定、长条头判、结算时间、消箭、连击和 DX 分数。时间容差为 20 微秒，`first` 是第一个不一致的谱面音符下标，从 0 开始。退出码 0 表示所选检查通过，1 表示有差异或编谱警告，2 表示读取或参数错误。

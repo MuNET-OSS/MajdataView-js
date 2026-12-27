@@ -1,4 +1,4 @@
-import { createScoreAccumulator, replayAccuracy } from './replayScore';
+import { createScoreAccumulator, gameAccuracy } from './replayScore';
 import { firstSample, gameNoteTime } from './replay';
 import { bindHoldEffects } from './holdMotion.js';
 
@@ -201,10 +201,10 @@ export const touchDuration = (speed) =>
 const appearRate = f32(0.265);
 const scaledDistance = f32(f32(1 - f32(appearRate * f32(1.225))) + f32(f32(4.8) * appearRate));
 const defaultScroll = noteSpeed(7.5);
-export function replayAppearance(n) {
+export function replayAppearance(n, scroll = defaultScroll) {
   const speed = Math.abs(f32(n.speed ?? 1));
   const lead = n.kind.startsWith('touch') ? touchDuration(7.5 * speed)
-    : f32(scaledDistance / f32(f32(defaultScroll * speed) * appearRate));
+    : f32(scaledDistance / f32(f32(scroll * speed) * appearRate));
   // Only pooled notes use the 150 ms minimum. At the default fade offset
   // AddSlideToQueue's appearance always precedes its fade-in.
   return f32(gameNoteTime(n) - (n.kind === 'slide' ? lead : Math.max(lead, f32(0.15))));
@@ -321,6 +321,15 @@ const updateOrder = { tap: 0, star: 0, hold: 1, slide: 2, touch: 3, touchHold: 4
 const reportOrder = (a, b) => a.time - b.time || a.pool - b.pool
   || (a.appear ?? 0) - (b.appear ?? 0) || a.order - b.order;
 
+// ObjectCounter classifies Break before the note kind. TouchHold belongs to Hold.
+export function scoreCategory(n) {
+  if (n.brk) return 4;
+  if (n.kind === 'hold' || n.kind === 'touchHold') return 1;
+  if (n.kind === 'slide') return 2;
+  if (n.kind === 'touch') return 3;
+  return 0;
+}
+
 // Each entry stores a prefix count, so backwards seeks cost only a binary search.
 export function scoreTimeline(notes) {
   const counts = [0, 0, 0, 0, 0];
@@ -335,15 +344,7 @@ export function scoreTimeline(notes) {
       appear: n.kind === 'slide' ? replayAppearance(n) : 0,
       order: n.judgement?.order ?? n.slideOrder ?? index,
       grade: n.judgement?.grade ?? 7,
-      category: n.brk
-        ? 4
-        : n.kind === 'hold' || n.kind === 'touchHold'
-          ? 1
-          : n.kind === 'slide'
-            ? 2
-            : n.kind === 'touch'
-              ? 3
-              : 0,
+      category: scoreCategory(n),
     }))
     .sort(reportOrder)
     .map((entry) => {
@@ -362,6 +363,6 @@ export function scoreAt(entries, index) {
     maxCombo: score?.maxCombo ?? 0,
     comboState: score?.comboState ?? 0,
     dxScore: score?.dxScore ?? 0,
-    ...replayAccuracy(score, totals),
+    ...gameAccuracy(score, totals),
   };
 }

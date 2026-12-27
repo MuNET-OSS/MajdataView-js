@@ -1,4 +1,5 @@
 import { firstSample, frameWindow, gameMilliseconds, gameNoteTime, sensorId, type ReplayInputs, type ReplayJudgement, type ReplayPress } from './replay';
+import type { ReplayClock } from './replayClock';
 import { addReleaseFrames, sampleNoteFrames, type NoteFrame } from './replayNoteFrames';
 import { lowerBound, noteLoadOrder } from './timeline.js';
 
@@ -75,7 +76,7 @@ function deadline(n: Note) {
   return n.time + (touch(n) ? 18 : 9) * FRAME;
 }
 
-function headGrade(n: Note, diff: number) {
+export function headGrade(n: Note, diff: number) {
   const error = Math.abs(gameMilliseconds(diff));
   const bands = touch(n) ? TOUCH_BANDS : TAP_BANDS;
   let rank = 0;
@@ -272,16 +273,16 @@ const gameFrames = (count: number) => f32(count * f32(FRAME));
 
 // HoldDrop / TouchHoldDrop check only the middle of the body. Keep the head
 // and the last sampled body state separate: a missed head can still recover.
-function sampledHold(n: Note, fps: number, group?: BodyGroup) {
+function sampledHold(n: Note, clock: ReplayClock, group?: BodyGroup) {
   const isTouch = touch(n), target = gameNoteTime(n), length = f32(n.end - n.time);
   const ignoreHead = gameFrames(isTouch ? 15 : 6), ignoreTail = gameFrames(12);
   const duration = f32(length - f32(ignoreHead + ignoreTail));
   const from = f32(target + ignoreHead), to = f32(f32(target + length) - ignoreTail);
-  const open = firstSample(from, fps, (at) => at >= from);
-  const close = firstSample(to, fps, (at) => at > to);
-  const finish = firstSample(n.end, fps, (at) => f32(at - target) >= length);
-  const feedback = firstSample(n.time, fps, (at) => f32(length - f32(at - target)) < length);
-  const step = f32(1 / fps), held: ReplayPress[] = [];
+  const open = firstSample(from, clock, (at) => at >= from);
+  const close = firstSample(to, clock, (at) => at > to);
+  const finish = firstSample(n.end, clock, (at) => f32(at - target) >= length);
+  const feedback = firstSample(n.time, clock, (at) => f32(length - f32(at - target)) < length);
+  const held: ReplayPress[] = [];
   let active: number | undefined, headShown = false, registered = false, releasing = false;
   let state: 'idle' | 'pressed' | 'released' = 'idle';
   let bodyTime: number | null = null;
@@ -299,7 +300,7 @@ function sampledHold(n: Note, fps: number, group?: BodyGroup) {
   }
 
   return (frame: NoteFrame, head?: FrameHead): ReplayJudgement | undefined => {
-    const time = frame.time;
+    const { time, delta: step } = frame;
     const on = !!frame.down[sensor(n)] || (!isTouch && !!frame.down[button(n)]);
     const checking = duration > 0 && time >= open && time < close;
     if (head?.time === time && head.grade) {
@@ -315,6 +316,8 @@ function sampledHold(n: Note, fps: number, group?: BodyGroup) {
     if (!n.mine && duration > 0) {
       frame.wake(open);
       frame.wake(close);
+      // Every changed input wakes the pool. Any skipped frames therefore
+      // lie in one linearly interpolated interval with the current delta.
       if (releasing) released = addReleaseFrames(released, step, frame.skipped);
       releasing = false;
       if (checking) {
@@ -363,7 +366,7 @@ function sampledHold(n: Note, fps: number, group?: BodyGroup) {
   };
 }
 
-function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, fps: number) {
+function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, clock: ReplayClock) {
   const results = new Map<T, ReplayJudgement>();
   const heads = headGroups(notes);
   const bodies = new Map<Note, BodyGroup>();
@@ -372,15 +375,15 @@ function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, fps: num
     for (const n of members) bodies.set(n, group);
   }
   const counts = new Uint32Array(8 + 33), current = new Uint32Array(8 + 33);
-  sampleNoteFrames(notes, inputs.events, fps, (n) => {
+  sampleNoteFrames(notes, inputs.events, clock, (n) => {
     const isTouch = touch(n), target = gameNoteTime(n), zone = sensor(n);
     const queue = isTouch ? 8 + zone : zone, index = counts[queue]++;
-    const group = heads.get(n), body = hold(n) ? sampledHold(n, fps, bodies.get(n)) : undefined;
+    const group = heads.get(n), body = hold(n) ? sampledHold(n, clock, bodies.get(n)) : undefined;
     const late = isTouch ? TOUCH_WINDOW : TAP_WINDOW;
     const window = n.mine && !isTouch ? MINE_WINDOW : TAP_WINDOW;
     const from = f32(target - window), to = f32(target + (isTouch ? late : window));
     const limit = n.mine ? (isTouch ? 0 : MINE_WINDOW) : late;
-    const timeout = firstSample(target + limit, fps, (at) => f32(at - target) > limit);
+    const timeout = firstSample(target + limit, clock, (at) => f32(at - target) > limit);
     let head: FrameHead | undefined;
 
     return (frame) => {
@@ -414,14 +417,14 @@ function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, fps: num
       results.set(n, { ...result, order: results.size });
       return true;
     };
-  });
+  }, inputs.tapSpeed);
   return results;
 }
 
 /** Precompute Game's default modern judgments on the music clock for frame-independent seeking. */
 export function judgeNotes<T extends Note>(notes: readonly T[], inputs: ReplayInputs): Map<T, ReplayJudgement> {
   const targets = notes.filter((n) => n.kind !== 'slide').sort(noteLoadOrder);
-  if (inputs.frameRate) return judgeSampled(targets, inputs, inputs.frameRate);
+  if (inputs.clock) return judgeSampled(targets, inputs, inputs.clock);
   const heads = judgeHeads(targets, inputs);
   const contacts = new Map<Note, ReplayPress[]>();
   for (const n of targets) {

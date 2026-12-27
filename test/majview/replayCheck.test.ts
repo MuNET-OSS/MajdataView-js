@@ -85,3 +85,29 @@ it('accepts an exported recording and fetches only its score, metadata and chart
   expect(request).toHaveBeenCalledTimes(3);
   expect(request.mock.calls.some(([url]) => String(url).endsWith('/record'))).toBe(false);
 });
+
+it('compares all fifteen Fast/Late grades separately and catches a one-ULP score mismatch', () => {
+  const empty = {
+    miss: 0, lateGood: 0, lateGreat3rd: 0, lateGreat2nd: 0, lateGreat: 0, latePerfect3rd: 0, latePerfect2nd: 0,
+    perfect: 0, fastPerfect2nd: 0, fastPerfect3rd: 0, fastGreat: 0, fastGreat2nd: 0, fastGreat3rd: 0, fastGood: 0, tooFast: 0,
+  };
+  const detail = {
+    tap: { ...empty, miss: 1, perfect: 3, fastGreat: 1 }, break: { ...empty, perfect: 1, lateGood: 1 },
+    slide: { ...empty, perfect: 2 }, hold: { ...empty, perfect: 2 }, touch: { ...empty, perfect: 1 },
+  };
+  const events = decodeReplay(replay);
+  const { report, trace } = checkPlay({ ...score, detail, judge_style: 0 }, 0, chart, events, 120);
+  expect(report.detailMatched).toBe(true);
+  expect(report.calibration).toBeUndefined();
+  detail.tap.fastGreat = 0;
+  detail.tap.lateGreat = 1;
+  const acc = { dx: report.computed.dx + 2 ** -46, classic: report.computed.classic };
+  const mismatch = checkPlay({ ...score, detail, acc }, 0, chart, events, 120);
+  expect(mismatch.trace).toEqual(trace);
+  expect(mismatch.report).toMatchObject({ scoreMatched: true, exactScoreMatched: false, detailMatched: false });
+  expect(mismatch.report.detailDifferences).toEqual([
+    { category: 'tap', grade: 'lateGreat', recorded: 1, computed: 0 },
+    { category: 'tap', grade: 'fastGreat', recorded: 0, computed: 1 },
+  ]);
+  expect(checkPlay(score, 0, chart, events).report.detailMatched).toBeNull();
+});
