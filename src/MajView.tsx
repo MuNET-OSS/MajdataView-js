@@ -364,8 +364,6 @@ function Player({
   controlsShownRef.current = controlsShown;
   // 鼠标单击播放/暂停要等一小会儿，确认不是双击（双击是切全屏）
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const arrowHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const arrowFastRef = useRef(false);
 
   const [boardReady, setBoardReady] = useState(false);
   const [chart, setChart] = useState<Chart | null>(null);
@@ -1488,6 +1486,21 @@ function Player({
       const node = target as HTMLElement | null;
       return !!node && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || node.isContentEditable === true);
     };
+    const pendingArrows = new Set<string>();
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    let fast = false;
+    const endFastForward = () => {
+      if (holdTimer !== null) clearTimeout(holdTimer);
+      holdTimer = null;
+      if (!fast) return false;
+      fast = false;
+      actionsRef.current.restoreSpeed();
+      return true;
+    };
+    const resetArrows = () => {
+      pendingArrows.clear();
+      endFastForward();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isTyping(event.target)) return;
       const actions = actionsRef.current;
@@ -1513,45 +1526,30 @@ function Player({
         return;
       }
       if (event.repeat) return;
-      // 播放中：先不跳，按住右箭头会走快放；真的快进放在 keyup，
-      // 这样长按快放就不会先触发一次 5 秒跳转
+      // 只有播放器接管的按下才有对应的跳转。切换单选项时焦点可能移到其他元素。
+      pendingArrows.add(event.code);
       if (event.code !== 'ArrowRight') return;
-      if (arrowHoldRef.current !== null) clearTimeout(arrowHoldRef.current);
-      arrowHoldRef.current = setTimeout(() => {
-        arrowHoldRef.current = null;
-        if (actions.startFastForward()) arrowFastRef.current = true;
+      if (holdTimer !== null) clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        fast = actionsRef.current.startFastForward();
       }, LONG_PRESS_MS);
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code !== 'ArrowLeft' && event.code !== 'ArrowRight') return;
-      if (event.code === 'ArrowRight' && arrowHoldRef.current !== null) {
-        clearTimeout(arrowHoldRef.current);
-        arrowHoldRef.current = null;
-      }
-      // 长按快放已经生效过：这次松手不再快进
-      if (arrowFastRef.current) {
-        arrowFastRef.current = false;
-        actionsRef.current.restoreSpeed();
-        return;
-      }
-      // 按住期间焦点可能已移到表单控件。先结束快放，再跳过控件接管的松键。
-      if (event.defaultPrevented || isTyping(event.target)) return;
-      const transport = transportRef.current;
-      // 暂停时是 keydown 的 0.01 秒步进，这里不重复处理
-      if (!transport?.playing) return;
+      if (!pendingArrows.delete(event.code)) return;
+      // 即使松键时已在表单内，也要清理定时器并恢复原速。长按后不再跳转。
+      if (event.code === 'ArrowRight' && endFastForward()) return;
+      if (event.defaultPrevented || isTyping(event.target) || !transportRef.current?.playing) return;
       actionsRef.current.seekBy((event.code === 'ArrowRight' ? 1 : -1) * ARROW_SEEK_SEC);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', resetArrows);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      if (arrowHoldRef.current !== null) clearTimeout(arrowHoldRef.current);
-      arrowHoldRef.current = null;
-      if (arrowFastRef.current) {
-        arrowFastRef.current = false;
-        actionsRef.current.restoreSpeed();
-      }
+      window.removeEventListener('blur', resetArrows);
+      resetArrows();
     };
   }, [shortcuts]);
 

@@ -308,7 +308,13 @@ it('does not seek when an input owns the arrow keys or a control handles the rel
     input.focus();
     act(() => { rightArrow(input, 'keydown'); rightArrow(input, 'keyup'); });
     expect(transport.time).toBe(start);
+    // Changing focus before releasing a key that the player never handled must not seek.
+    act(() => rightArrow(input, 'keydown'));
     input.blur();
+    act(() => rightArrow(window, 'keyup'));
+    expect(transport.time).toBe(start);
+    act(() => { rightArrow(window, 'keydown', true); rightArrow(window, 'keyup'); });
+    expect(transport.time).toBe(start);
     act(() => { rightArrow(window, 'keydown'); rightArrow(window, 'keyup', true); });
     expect(transport.time).toBe(start);
     act(() => { rightArrow(window, 'keydown'); rightArrow(window, 'keyup'); });
@@ -339,6 +345,14 @@ it.each([false, true])('cleans up a held arrow when focus moves to a radio (fast
     radio.focus();
     act(() => rightArrow(radio, 'keyup'));
     act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+    expect(transport.rate).toBe(1.5);
+    expect(transport.time).toBe(start);
+    radio.blur();
+    act(() => rightArrow(window, 'keydown'));
+    if (held) act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+    act(() => rightArrow(window, 'keyup'));
     expect(transport.rate).toBe(1.5);
     expect(transport.time).toBe(start);
   } finally {
