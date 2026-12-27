@@ -554,3 +554,21 @@ it('reports the independently computed score on load and on resampling without d
   expect(result).toHaveBeenCalledTimes(3);
   expect(request).toHaveBeenCalledOnce();
 });
+
+it('switches the input timestamp rule on the same recording without refetching it', async () => {
+  const playRecordId = '126789abcdef012345678abc';
+  const request = vi.fn(async () => Response.json({
+    play_record_id: playRecordId, records: [{ version: 1, state: 1, inputId: 0, timestampMs: 1059 }],
+  }));
+  vi.stubGlobal('fetch', request);
+  const result = vi.fn();
+  const show = (flag?: boolean) => act(async () => root.render(
+    <MajView {...props} playRecordId={playRecordId} chartText={'&first=1.012\n&inote_1=(120){4}1,'}
+      replayFrameRate={60} replayInputTimestampJudge={flag} onReplayResult={result} />,
+  ));
+  await show();
+  await show(false);
+  await show(true);
+  expect(result.mock.calls.map(([r]) => [r.inputTimestampJudge, r.dxScore])).toEqual([[true, 2], [false, 1], [true, 2]]);
+  expect(request).toHaveBeenCalledOnce();
+});

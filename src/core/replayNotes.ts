@@ -375,7 +375,7 @@ function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, clock: R
     for (const n of members) bodies.set(n, group);
   }
   const counts = new Uint32Array(8 + 33), current = new Uint32Array(8 + 33);
-  sampleNoteFrames(notes, inputs.events, clock, (n) => {
+  sampleNoteFrames(notes, inputs, clock, (n) => {
     const isTouch = touch(n), target = gameNoteTime(n), zone = sensor(n);
     const queue = isTouch ? 8 + zone : zone, index = counts[queue]++;
     const group = heads.get(n), body = hold(n) ? sampledHold(n, clock, bodies.get(n)) : undefined;

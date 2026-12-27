@@ -19,7 +19,10 @@ export type ReplayData =
   | Uint8Array;
 
 export interface ReplayEvent {
+  /** State publication or event time, in music seconds. */
   time: number;
+  /** Physical time only for synchronized frame traces. Never decoded from a v1 extension. */
+  pressTime?: number;
   inputId: number;
   state: 0 | 1;
 }
@@ -36,6 +39,8 @@ export interface ReplayInputs {
   /** Optional fixed-rate override. Otherwise only use a frame clock for frame-aligned IO. */
   frameRate?: number;
   clock?: ReplayClock;
+  /** Use a recorded press timestamp for head judgments, or the frame that receives it. */
+  inputTimestampJudge: boolean;
 }
 
 export interface ReplaySampling {
@@ -45,10 +50,12 @@ export interface ReplaySampling {
   frameRate: number | null;
   /** Estimated idle-frame cadence, only when the original event times were preserved. */
   observedRate: number | null;
+  /** Simulated InputTimestampJudge setting. IORecorder v1 does not include the original setting. */
+  inputTimestampJudge: boolean;
 }
 
-export function replaySampling({ events, frameRate, clock }: ReplayInputs): ReplaySampling {
-  return { inputs: events.length, frameRate: frameRate ?? null, observedRate: clock?.anchored ? clock.fps : null };
+export function replaySampling({ events, frameRate, clock, inputTimestampJudge }: ReplayInputs): ReplaySampling {
+  return { inputs: events.length, frameRate: frameRate ?? null, observedRate: clock?.anchored ? clock.fps : null, inputTimestampJudge };
 }
 
 export interface ReplayJudgement {
@@ -166,7 +173,7 @@ export function decodeReplay(data: ReplayData, unit: 'ms' | 'ticks' = 'ms'): Rep
 }
 
 /** Build once per play. Preserve release / re-press order at the same timestamp. */
-export function indexReplay(source: readonly ReplayEvent[], frameRate?: number): ReplayInputs {
+export function indexReplay(source: readonly ReplayEvent[], frameRate?: number, inputTimestampJudge = true): ReplayInputs {
   const events: ReplayEvent[] = [];
   const byInput = Array.from({ length: 256 }, (): ReplayEvent[] => []);
   const presses = Array.from({ length: 256 }, (): ReplayPress[] => []);
@@ -181,7 +188,7 @@ export function indexReplay(source: readonly ReplayEvent[], frameRate?: number):
     else spans[spans.length - 1].end = time;
   }
   const clock = frameRate === undefined ? detectReplayClock(events) : createReplayClock([], frameRate);
-  return { events, byInput, presses, frameRate, clock };
+  return { events, byInput, presses, frameRate, clock, inputTimestampJudge };
 }
 
 export class ReplayRequestError extends Error {

@@ -159,6 +159,8 @@ export interface MajViewProps {
   onReplayResult?: (result: ReplayResult) => void;
   /** 按指定的 Game 更新频率（Hz）重算回放。省略时自动识别录制帧。 */
   replayFrameRate?: number;
+  /** 对应 Game 的 InputTimestampJudge。默认用记录的按下时刻，关闭时用接收该输入的模拟帧。 */
+  replayInputTimestampJudge?: boolean;
   /** 自动预览按 Game 更新帧结算，默认 60 Hz。传入回放时忽略此项。 */
   autoplayFrameRate?: number;
   /** 回放不存在或下载、解析失败时触发。不会自动切换为全 Perfect 预览。 */
@@ -248,7 +250,8 @@ export default function MajView(props: MajViewProps) {
 
 function Player({
   chartUrl, chartText, trackUrl, videoUrl, title, artist, level, cover, onCoverError,
-  replay, replayUrl, playRecordId, replayApiBase, replayFrameRate, autoplayFrameRate = 60, onReplayError, onReplayResult,
+  replay, replayUrl, playRecordId, replayApiBase, replayFrameRate, replayInputTimestampJudge = true,
+  autoplayFrameRate = 60, onReplayError, onReplayResult,
   skinBase, settingsKey, mediaSession = true, active = true, jump, onMarkRange, onTime,
   settingsOpen: settingsOpenProp, onSettingsOpenChange, controlsHost, settingsHost, seekTo, command,
   onPlayingChange, showControls = true, showTimeline = false, timelineHost, showAnalyzer = false,
@@ -294,8 +297,8 @@ function Player({
   onReplayErrorRef.current = onReplayError;
   const onReplayResultRef = useRef(onReplayResult);
   onReplayResultRef.current = onReplayResult;
-  const replayFrameRateRef = useRef(replayFrameRate);
-  replayFrameRateRef.current = replayFrameRate;
+  const samplingRef = useRef({ replayFrameRate, replayInputTimestampJudge });
+  samplingRef.current = { replayFrameRate, replayInputTimestampJudge };
   const autoplayFrameRateRef = useRef(autoplayFrameRate);
   autoplayFrameRateRef.current = autoplayFrameRate;
   const playRequest = useMemo(() => playRecordId == null ? null
@@ -712,7 +715,8 @@ function Player({
           try {
             const events = replay != null ? decodeReplay(replay) : await loadReplay(replayRequest!, signal);
             if (signal.aborted) return;
-            compiled = withReplay(compiled, indexReplay(events, replayFrameRateRef.current));
+            const sampling = samplingRef.current;
+            compiled = withReplay(compiled, indexReplay(events, sampling.replayFrameRate, sampling.replayInputTimestampJudge));
           } catch (cause) {
             if (!signal.aborted) failReplay(cause);
             return;
@@ -743,12 +747,13 @@ function Player({
    * 编辑器里每敲一下都要更新画面：只重编译并热换谱面。
    * 不重载音频、不回到开头、不动播放位置；编译失败（半句话）就保留上一版。
    */
-  const hotChartRef = useRef({ chartText, replayFrameRate, autoplayFrameRate });
+  const hotChartRef = useRef({ chartText, replayFrameRate, replayInputTimestampJudge, autoplayFrameRate });
   useEffect(() => {
     const textChanged = chartText !== undefined && hotChartRef.current.chartText !== chartText;
-    const samplingChanged = !Object.is(hotChartRef.current.replayFrameRate, replayFrameRate);
+    const samplingChanged = !Object.is(hotChartRef.current.replayFrameRate, replayFrameRate)
+      || hotChartRef.current.replayInputTimestampJudge !== replayInputTimestampJudge;
     const autoChanged = !Object.is(hotChartRef.current.autoplayFrameRate, autoplayFrameRate);
-    hotChartRef.current = { chartText, replayFrameRate, autoplayFrameRate };
+    hotChartRef.current = { chartText, replayFrameRate, replayInputTimestampJudge, autoplayFrameRate };
     const current = chartRef.current;
     if (!textChanged && !current) {
       // A pending download uses the latest rate. Retry a failed initial rate.
@@ -787,7 +792,9 @@ function Player({
     if (current.replay) {
       // Resample the same physical IO at the current media time, without a second download.
       try {
-        const inputs = samplingChanged ? indexReplay(current.replay.events, replayFrameRate) : current.replay;
+        const inputs = samplingChanged
+          ? indexReplay(current.replay.events, replayFrameRate, replayInputTimestampJudge)
+          : current.replay;
         compiled = withReplay(compiled, inputs);
       } catch (cause) {
         failReplay(cause);
@@ -816,7 +823,7 @@ function Player({
       syncVideo(true);
       frame();
     }
-  }, [chartText, level, allowEmptyChart, replayFrameRate, autoplayFrameRate, error.replay, failReplay, playing, syncVideo, frame]);
+  }, [chartText, level, allowEmptyChart, replayFrameRate, replayInputTimestampJudge, autoplayFrameRate, error.replay, failReplay, playing, syncVideo, frame]);
 
   // 连击跳转按结算顺序定位。回放断连时也能跳到第 n 个音符。
   const scores = useMemo(() => chart ? scoreTimeline(chart.notes) as { time: number }[] : [], [chart]);

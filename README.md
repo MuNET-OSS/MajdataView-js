@@ -82,11 +82,12 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 - 默认先检查输入的间隔、同帧顺序和周期。能识别游戏更新帧时，保留实际观测时刻，只在其间插入缺少的空帧。Tap 按同帧队列和对象池顺序消费按下，Hold 按相邻采样帧之间的时差累计松开时间，Slide 在触区完成后的下一帧判档。无法确认帧边界时按事件时间判定，长条按连续按压区间估计覆盖率。
 - 未传回放时，自动预览默认按 Game 的 60 Hz 更新顺序结算。可传 `autoplayFrameRate={120}` 对照其他帧率。Tap、Star、Touch 从目标前约 16.67 ms 开始检查自动判定，Slide 消完箭后保留终点引导星至下一次更新。谱面时间、音频节拍和编辑器刻度保持原值。
 - 已知 Game 更新频率时可传 `replayFrameRate={120}`，或在示例页切换「判定采样」。支持 1 到 1000 Hz，包含 59.94 等小数。以音乐起点为第 0 帧，按 Game 顺序采样输入、处理长条宽容期、消箭和延迟结算。切换采样复用原输入和当前播放位置，不改变倍速。
+- `replayInputTimestampJudge` 对应 Game 的 `InputTimestampJudge`，默认开启。开启时按记录的按下时刻判定，关闭时用接收按下的模拟帧时刻。两种模式都先检查该帧的判定窗口和同键队列，Hold 身体和 Slide 仍按帧读取触区状态。v1 未记录开关及精确的处理帧。按事件或保留原始时刻补帧时，两者通常相同。指定固定采样率后可以对照两种取时方式。
 - 回放采用桌面 Modern 判定，外键和触区分开计算。每次结算按 Game 的整数权重累加分数，并按 ObjectCounter 的 Decimal 运算转换为双精度达成率。播放期间计数器使用游戏的截断规则。通过 `playRecordId` 加载的在线回放结算后，两种达成率都按网站精度四舍五入至四位小数。
 
 ### 仅凭谱面和输入重算
 
-播放器只将编译后的谱面和解码后的输入传给判定引擎。`playRecordId` 用于取得记录，`resolveReplayChart` 用于匹配难度。它们都不会把原成绩、判定统计或玩家资料传给判定引擎。`onReplayResult` 返回整局的 `dx`、`classic`、`dxScore`、`comboState` 和各类音符的 `byType` 判定统计。结果还包含实际参与判定的状态变化数 `inputs`、手动指定的帧率 `frameRate` 和推测的补帧频率 `observedRate`。两个频率都为 `null` 时仅按事件时刻判定。
+播放器只将编译后的谱面和解码后的输入传给判定引擎。`playRecordId` 用于取得记录，`resolveReplayChart` 用于匹配难度。它们都不会把原成绩、判定统计或玩家资料传给判定引擎。`onReplayResult` 返回整局的 `dx`、`classic`、`dxScore`、`comboState` 和各类音符的 `byType` 判定统计。结果还包含此次模拟选用的 `inputTimestampJudge`、实际参与判定的状态变化数 `inputs`、手动指定的帧率 `frameRate` 和推测的补帧频率 `observedRate`。两个频率都为 `null` 时仅按事件时刻判定。
 
 当前 `IORecorder` v1 把输入时间取整到毫秒，只存状态变化。它没有保存空帧时钟、按下与处理帧的对应关系、玩家设置或实机的有效偏移。MajdataPlay 的自动音频校正可能从音轨测量或从本机缓存读取额外偏移。纯输入模式保留谱面自身的 `&first`，不追加偏移，使用原键位、1× 播放、7.5 流速和桌面 Modern 判定。
 
@@ -96,6 +97,7 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 ```sh
 pnpm replay:check --chart maidata.txt --level 4 --record record.json --trace local.json
+pnpm replay:check --chart maidata.txt --level 4 --record record.json --fps 60 --input-timestamp-judge off
 ```
 
 ### 整场核对

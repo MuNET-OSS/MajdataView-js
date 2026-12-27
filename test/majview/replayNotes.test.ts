@@ -371,3 +371,54 @@ describe('sampled Game updates', () => {
     }
   });
 });
+
+describe('Game InputTimestampJudge', () => {
+  it.each([0, 128])('can judge a press on channel %i on the processing frame while keeping the event time', (id) => {
+    const notes = [tap(1, 1.012), { ...tap(1, 2.012), kind: 'hold', end: 2.212 }];
+    const source = [down(id, 1.059), up(id, 1.15), down(id, 2.059)];
+    const atPress = indexReplay(source, 60);
+    const atFrame = indexReplay(source, 60, false);
+    const on = judgeNotes(notes, atPress);
+    const off = judgeNotes(notes, atFrame);
+    expect(notes.map(n => on.get(n)!.grade)).toEqual([5, 5]);
+    expect(notes.map(n => off.get(n)!.grade)).toEqual([4, 4]);
+    expect(off.get(notes[1])!.headGrade).toBe(4);
+    expect(off.get(notes[0])!.time).toBe(on.get(notes[0])!.time);
+    expect(atFrame.events).toEqual(source);
+    expect(atFrame.presses).toEqual(atPress.presses);
+    expect(atFrame.events[0].time).toBe(1.059);
+  });
+
+  it('can check a delayed mapped click on a synchronized observation trace', () => {
+    const n = tap(6, 2.70439553);
+    const event = { ...down(5, 2.766), pressTime: 2.747 };
+    const clock = createReplayClock([2.747, event.time], 60);
+    const run = (enabled: boolean) => judgeNotes([n], { ...indexReplay([event], undefined, enabled), clock }).get(n);
+    expect(run(true)).toMatchObject({ time: 2.766, grade: 5 });
+    expect(run(false)).toMatchObject({ time: 2.766, grade: 4 });
+  });
+
+  it('uses the frame gate in both modes and the second, physical-press gate only when enabled', () => {
+    const a = tap(), b = tap(2, 2);
+    // Received at 0.8667 and 2.1667. First click was early, second arrived too late.
+    const play = (flag: boolean) => judgeNotes([a, b], indexReplay([down(0, 0.845), down(1, 2.149)], 30, flag));
+    expect(play(true).get(a)?.grade).toBe(0);
+    expect(play(false).get(a)?.grade).toBe(13);
+    for (const flag of [false, true]) expect(play(flag).get(b)?.grade).toBe(0);
+  });
+
+  it('does not shift held intervals or invent latency when the recorded times anchor every frame', () => {
+    const n = hold();
+    const events = [down(0, 1.043), up(0, 1.59), down(0, 1.72), up(0, 2.28)];
+    const clock = createReplayClock(events.map(e => e.time), 60);
+    const play = (flag: boolean) => judgeNotes([n], { ...indexReplay(events, undefined, flag), clock }).get(n);
+    expect(play(false)).toEqual(play(true));
+  });
+});
+
+it('uses processing time for touch heads when timestamp judgement is disabled', () => {
+  const n = touch();
+  const event = down(16, 0.845);
+  expect(judgeNotes([n], indexReplay([event], 30)).get(n)?.grade).toBe(0);
+  expect(judgeNotes([n], indexReplay([event], 30, false)).get(n)?.grade).toBe(7);
+});

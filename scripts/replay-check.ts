@@ -57,11 +57,14 @@ export function compareTrace(actual: Trace, expected: Trace) {
 
 /** No score, metadata, or network access. The chart selects the note times and
  * the input stream supplies every press, release and observed frame. */
-export function replayFromInputs(level: number, text: string, events: readonly ReplayEvent[], frameRate?: number) {
+export function replayFromInputs(
+  level: number, text: string, events: readonly ReplayEvent[],
+  frameRate?: number, inputTimestampJudge = true,
+) {
   if (!Number.isInteger(level) || level < 0 || level > 6) throw Error('难度索引应为 0 到 6 的整数');
   const fields = readMaidata(text) as Record<string, string>;
   const original = compileChart(fields, level);
-  const inputs = indexReplay(events, frameRate);
+  const inputs = indexReplay(events, frameRate, inputTimestampJudge);
   const { notes } = withReplay(original, inputs);
   const timeline = scoreTimeline(notes);
   const final = scoreAt(timeline, timeline.length);
@@ -87,8 +90,11 @@ export function replayFromInputs(level: number, text: string, events: readonly R
 }
 
 /** Compare only after the entire input-only run, including its score, has finished. */
-export function checkPlay(score: Score, level: number, text: string, events: ReplayEvent[], frameRate?: number) {
-  const { trace, counts, report } = replayFromInputs(level, text, events, frameRate);
+export function checkPlay(
+  score: Score, level: number, text: string, events: ReplayEvent[],
+  frameRate?: number, inputTimestampJudge = true,
+) {
+  const { trace, counts, report } = replayFromInputs(level, text, events, frameRate, inputTimestampJudge);
   if (!isIndividualPlay(score) || !score.levelHash ||
     !Number.isSafeInteger(score.dxScore) || !Number.isInteger(score.comboState) ||
     !Number.isFinite(score.acc?.dx) || !Number.isFinite(score.acc?.classic)) throw Error('缺少单次游玩的完整成绩');
@@ -111,7 +117,10 @@ export function checkPlay(score: Score, level: number, text: string, events: Rep
 }
 
 /** Use a saved /record response when the score and chart APIs are available separately. */
-export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: number, recording?: OnlinePlayRecord) {
+export async function checkOnlinePlay(
+  id: string, apiBase: string,
+  frameRate?: number, recording?: OnlinePlayRecord, inputTimestampJudge = true,
+) {
   if (!/^https?:\/\//i.test(apiBase)) throw Error('命令行需要完整的 HTTP 或 HTTPS API 地址');
   if (recording !== undefined && (typeof recording?.play_record_id !== 'string'
     || recording.play_record_id.toLowerCase() !== id.toLowerCase())) throw Error('游玩 ID 不一致');
@@ -121,5 +130,5 @@ export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: n
   if (!resources?.maidata?.url) throw Error('缺少回放谱面');
   const response = await fetch(new URL(resources.maidata.url, base + '/'), { signal });
   if (!response.ok) throw Error('谱面文本读取失败 (' + response.status + ')');
-  return checkPlay(score, level, await response.text(), events, frameRate);
+  return checkPlay(score, level, await response.text(), events, frameRate, inputTimestampJudge);
 }

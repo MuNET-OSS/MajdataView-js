@@ -1,4 +1,4 @@
-import { firstSample, type ReplayEvent } from './replay';
+import { firstSample, type ReplayInputs } from './replay';
 import type { ReplayClock } from './replayClock';
 import { replayAppearance } from './timeline.js';
 
@@ -13,11 +13,11 @@ export class NoteFrame {
   delta = 0;
   next = Infinity;
 
-  private readonly events: readonly ReplayEvent[];
+  private readonly inputs: ReplayInputs;
   private readonly clock: ReplayClock;
 
-  constructor(events: readonly ReplayEvent[], clock: ReplayClock) {
-    this.events = events;
+  constructor(inputs: ReplayInputs, clock: ReplayClock) {
+    this.inputs = inputs;
     this.clock = clock;
   }
 
@@ -29,8 +29,9 @@ export class NoteFrame {
     this.time = time;
     this.next = Infinity;
     this.clicks.clear();
-    while (this.event < this.events.length) {
-      const e = this.events[this.event];
+    const { events, inputTimestampJudge } = this.inputs;
+    while (this.event < events.length) {
+      const e = events[this.event];
       const at = this.clock.frameAtOrAfter(e.time);
       if (at > index) {
         this.next = this.clock.timeAt(at);
@@ -44,7 +45,9 @@ export class NoteFrame {
         queue = { times: [], cursor: 0 };
         this.clicks.set(e.inputId, queue);
       }
-      queue.times.push(Math.fround(e.time));
+      // IORecorder keeps the press time in either mode. NoteManager switches
+      // only the time used to judge a click, never the frame publishing its state.
+      queue.times.push(f32(inputTimestampJudge ? e.pressTime ?? e.time : time));
     }
   }
 
@@ -88,7 +91,7 @@ export function addReleaseFrames(seconds: number, step: number, count: number) {
  * completed slot is the next one rented, so members of a Touch group can
  * be visited in a different order from the chart. Jump over idle frames. */
 export function sampleNoteFrames<T extends TimedNote>(
-  notes: T[], events: ReplayEvent[], clock: ReplayClock, create: (note: T) => Visit,
+  notes: T[], inputs: ReplayInputs, clock: ReplayClock, create: (note: T) => Visit,
 ) {
   if (!notes.length) return;
   // SettingDefaults.Debug on desktop, in NoteManager.OnPreUpdate order.
@@ -96,7 +99,7 @@ export function sampleNoteFrames<T extends TimedNote>(
     capacity, cursor: 0, free: [] as number[], slots: [] as (Visit | undefined)[],
     pending: [] as { appear: number; spawn: number; visit: Visit }[],
   }));
-  const frame = new NoteFrame(events, clock);
+  const frame = new NoteFrame(inputs, clock);
   const start = firstSample(notes[0].time - 2, clock, (at) => at > notes[0].time - 2);
   for (const n of notes) {
     const appear = replayAppearance(n);

@@ -147,3 +147,15 @@ it('does not shift the clock to satisfy even a complete and plausible Tap histog
   expect(checked.report.computed.dxScore).toBe(192);
   expect(checked.report.scoreMatched).toBe(false);
 });
+
+it('selects the simulation clock explicitly and ignores similarly named fields in the recording', () => {
+  const text = '&first=1.012\n&inote_1=(120){4}1,';
+  const record = { version: 1, inputId: 0, state: 1, timestampMs: 1059, inputTimestampJudge: false, pressTime: 1.012 };
+  const events = decodeReplay({ records: [record] });
+  const pressed = replayFromInputs(0, text, events, 60);
+  const observed = replayFromInputs(0, text, events, 60, false);
+  expect(pressed.report).toMatchObject({ inputTimestampJudge: true, computed: { dxScore: 2 } });
+  expect(observed.report).toMatchObject({ inputTimestampJudge: false, computed: { dxScore: 1 } });
+  expect(observed.trace.notes[0].time).toBe(pressed.trace.notes[0].time);
+  expect(replayFromInputs(0, text, events, undefined, false).trace).toEqual(replayFromInputs(0, text, events).trace);
+});
