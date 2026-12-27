@@ -76,7 +76,7 @@ function deadline(n: Note) {
   return n.time + (touch(n) ? 18 : 9) * FRAME;
 }
 
-export function headGrade(n: Note, diff: number) {
+function headGrade(n: Note, diff: number) {
   const error = Math.abs(gameMilliseconds(diff));
   const bands = touch(n) ? TOUCH_BANDS : TAP_BANDS;
   let rank = 0;
@@ -417,7 +417,7 @@ function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, clock: R
       results.set(n, { ...result, order: results.size });
       return true;
     };
-  }, inputs.tapSpeed);
+  });
   return results;
 }
 

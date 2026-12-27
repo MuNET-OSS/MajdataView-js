@@ -36,8 +36,19 @@ export interface ReplayInputs {
   /** Optional fixed-rate override. Otherwise only use a frame clock for frame-aligned IO. */
   frameRate?: number;
   clock?: ReplayClock;
-  /** Game TapSpeed only affects when the judgment pool rents a slot. */
-  tapSpeed?: number;
+}
+
+export interface ReplaySampling {
+  /** Number of state changes actually used for judgement. */
+  inputs: number;
+  /** Explicit fixed grid, if selected. */
+  frameRate: number | null;
+  /** Estimated idle-frame cadence, only when the original event times were preserved. */
+  observedRate: number | null;
+}
+
+export function replaySampling({ events, frameRate, clock }: ReplayInputs): ReplaySampling {
+  return { inputs: events.length, frameRate: frameRate ?? null, observedRate: clock?.anchored ? clock.fps : null };
 }
 
 export interface ReplayJudgement {

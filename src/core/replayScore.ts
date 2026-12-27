@@ -27,6 +27,40 @@ const POINTS = [
   [  0,    0,   0,   0, 0], // Miss / TooFast
 ];
 
+export const scoreCategories = ['tap', 'hold', 'slide', 'touch', 'break'] as const;
+type Note = { kind: string; brk?: boolean };
+type GradeCounts = { critical: number; perfect: number; great: number; good: number; miss: number; dxScore: number };
+export type ReplayBreakdown = Record<typeof scoreCategories[number], GradeCounts>;
+
+// ObjectCounter classifies Break before the note kind. TouchHold belongs to Hold.
+export function scoreCategory(n: Note) {
+  if (n.brk) return BREAK;
+  if (n.kind === 'hold' || n.kind === 'touchHold') return 1;
+  if (n.kind === 'slide') return 2;
+  if (n.kind === 'touch') return 3;
+  return 0;
+}
+
+/** Explain the DX score from the final simulated grades, independent of the uploaded play. */
+export function replayBreakdown(notes: readonly (Note & { judgement: { grade: number } })[]) {
+  const counts = scoreCategories.map(() => Array<number>(15).fill(0));
+  const grades = Array<number>(15).fill(0);
+  for (const n of notes) {
+    const { grade } = n.judgement;
+    counts[scoreCategory(n)][grade]++;
+    grades[grade]++;
+  }
+  const byType = {} as ReplayBreakdown;
+  for (const [i, category] of scoreCategories.entries()) {
+    const row = counts[i];
+    const critical = row[7], perfect = row[5] + row[6] + row[8] + row[9];
+    const great = row[2] + row[3] + row[4] + row[10] + row[11] + row[12];
+    byType[category] = { critical, perfect, great, good: row[1] + row[13], miss: row[0] + row[14],
+      dxScore: 3 * critical + 2 * perfect + great };
+  }
+  return { counts, grades, byType };
+}
+
 /** 按结算顺序每个音符调用一次。地雷躲开或踩中也按最终等级计分。 */
 export function createScoreAccumulator() {
   let combo = 0, dxScore = 0, base = 0, classicBonus = 0, deluxeBonus = 0;

@@ -543,9 +543,13 @@ it('reports the independently computed score on load and on resampling without d
   ));
   await show();
   expect(board.setChart.mock.lastCall![2]).toBe(true);
-  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 0, dx: 50, classic: 50, comboState: 1 }));
+  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
+    dxScore: 0, dx: 50, classic: 50, comboState: 1, inputs: 1, observedRate: null, frameRate: null,
+  }));
   await show(30);
-  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 0, dx: 0, classic: 0, comboState: 0 }));
+  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
+    dxScore: 0, dx: 0, classic: 0, comboState: 0, inputs: 1, observedRate: null, frameRate: 30,
+  }));
   await show();
   expect(result).toHaveBeenCalledTimes(3);
   expect(request).toHaveBeenCalledOnce();

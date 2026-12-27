@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { chart, replay } from '../../example/replay';
-import { checkOnlinePlay, checkPlay, compareTrace } from '../../scripts/replay-check';
+import { checkOnlinePlay, checkPlay, compareTrace, replayFromInputs } from '../../scripts/replay-check';
 import { decodeReplay } from '../../src/core/replay';
 import reference120 from '../fixtures/replay/game-120.json';
 
 const id = '123456789abcdef012345678';
 const score = {
-  id, hasRecord: true, chartId: 'chart', levelHash: 'a'.repeat(64), comboState: 0, dxScore: 28,
+  id, hasRecord: true, chartId: 'chart', levelHash: reference120.levelHash, comboState: 0, dxScore: 28,
   acc: { dx: 84.49615384615385, classic: 84.61538461538461 },
 };
 const info = {
@@ -98,7 +98,7 @@ it('compares all fifteen Fast/Late grades separately and catches a one-ULP score
   const events = decodeReplay(replay);
   const { report, trace } = checkPlay({ ...score, detail, judge_style: 0 }, 0, chart, events, 120);
   expect(report.detailMatched).toBe(true);
-  expect(report.calibration).toBeUndefined();
+  expect(report.byType.break).toMatchObject({ critical: 1, good: 1, dxScore: 3 });
   detail.tap.fastGreat = 0;
   detail.tap.lateGreat = 1;
   const acc = { dx: report.computed.dx + 2 ** -46, classic: report.computed.classic };
@@ -110,4 +110,40 @@ it('compares all fifteen Fast/Late grades separately and catches a one-ULP score
     { category: 'tap', grade: 'fastGreat', recorded: 0, computed: 1 },
   ]);
   expect(checkPlay(score, 0, chart, events).report.detailMatched).toBeNull();
+});
+
+it('runs entirely offline and does not let the submitted score or counts influence any note', () => {
+  const request = vi.fn();
+  vi.stubGlobal('fetch', request);
+  const events = decodeReplay(replay);
+  const offline = replayFromInputs(0, chart, events);
+  const target = { ...score, dxScore: 0, comboState: 4, acc: { dx: 0, classic: 0 }, judge_style: 0,
+    detail: { tap: { perfect: 999 } } };
+  const checked = checkPlay(target, 0, chart, events);
+  expect(offline.trace).toStrictEqual(checked.trace);
+  expect(checked.report).toMatchObject({ ...offline.report, detailMatched: false, exactScoreMatched: false });
+  expect(offline.report).not.toHaveProperty('recorded');
+  const dx = Object.values(offline.report.byType).reduce((sum, row) => sum + row.dxScore, 0);
+  expect(dx).toEqual(offline.report.computed.dxScore);
+  expect(() => checkPlay({ ...score, levelHash: 'b'.repeat(64) }, 0, chart, events)).toThrow('难度哈希');
+  expect(() => replayFromInputs(7, chart, events)).toThrow('难度索引');
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('does not shift the clock to satisfy even a complete and plausible Tap histogram', () => {
+  const text = '&first=0.9\n&inote_1=(150){8}' + '1,'.repeat(96);
+  const events = Array.from({ length: 96 * 12 }, (_, i) => ({
+    time: (920 + Math.round(i * 1000 / 60)) / 1000, inputId: i % 12 < 2 ? 0 : 16, state: i % 2 ? 0 as const : 1 as const,
+  }));
+  const raw = replayFromInputs(0, text, events);
+  const tap = {
+    miss: 0, lateGood: 0, lateGreat3rd: 0, lateGreat2nd: 0, lateGreat: 0, latePerfect3rd: 0, latePerfect2nd: 0,
+    perfect: 96, fastPerfect2nd: 0, fastPerfect3rd: 0, fastGreat: 0, fastGreat2nd: 0, fastGreat3rd: 0, fastGood: 0, tooFast: 0,
+  };
+  const checked = checkPlay({ ...score, levelHash: raw.trace.levelHash, detail: { tap }, judge_style: 0,
+    dxScore: 288, acc: { dx: 100, classic: 100 }, comboState: 3 }, 0, text, events);
+  expect(checked.trace).toStrictEqual(raw.trace);
+  expect(checked.report.observedRate).toBe(60);
+  expect(checked.report.computed.dxScore).toBe(192);
+  expect(checked.report.scoreMatched).toBe(false);
 });

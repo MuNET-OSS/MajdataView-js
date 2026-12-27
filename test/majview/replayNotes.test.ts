@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { indexReplay, type ReplayEvent } from '../../src/core/replay';
+import { createReplayClock } from '../../src/core/replayClock';
 import { addReleaseFrames } from '../../src/core/replayNoteFrames';
 import { judgeNotes } from '../../src/core/replayNotes';
 import { compileChart } from '../../src/core/simai.js';
@@ -20,6 +21,40 @@ const sampled = (fps: number, notes: Parameters<typeof judgeNotes>[0], ...events
 };
 
 describe('Game head judgment on IORecorder timestamps', () => {
+  it('counts an observed Hold release through the terminal frame even after a missed head', () => {
+    const note = { kind: 'hold', time: 0.8706, end: 1.3184, lane: 3 };
+    const frames = [883, 913, 931, 957, 971, 987, 1001, 1030, 1047, 1063, 1081, 1132, 1159, 1172, 1187, 1215, 1246, 1264];
+    const input = indexReplay(frames.map((ms, i) => ({
+      inputId: ms === 1030 || ms === 1063 ? 2 : 16,
+      time: ms / 1000, state: ms === 1030 ? 1 : ms === 1063 ? 0 : i % 2 ? 0 : 1,
+    })));
+    expect(judgeNotes([note], input).get(note)!.grade).toBe(1);
+    const clock = createReplayClock(frames.map(ms => ms / 1000), 60);
+    expect(judgeNotes([note], { ...input, clock }).get(note)).toMatchObject({ headGrade: 0, grade: 0 });
+  });
+
+  it('preserves a sub-millisecond tap when the original frame time is available', () => {
+    const note = tap(8, 1.1006);
+    // IORecorder v1 rounds both input times to 1001 ms. The earlier one
+    // falls just outside the six-frame Fast Great window.
+    const times = [1.00055, 1.001];
+    expect(times.map(time => Math.round(Math.fround(time) * 1000))).toEqual([1001, 1001]);
+    expect(times.map(time => play([note], down(7, time))[0].grade)).toEqual([13, 12]);
+  });
+
+  it('uses the observed idle frame for Hold grace even when all recorded edges are identical', () => {
+    const note = hold(1.48);
+    const io = indexReplay([down(0), up(0, 1.08), down(0, 1.164)]);
+    const run = (idle: number) => {
+      const clock = createReplayClock([1, 1.08, idle, 1.116, 1.132, 1.148, 1.164], 60);
+      return judgeNotes([note], { ...io, clock }).get(note)!;
+    };
+    // The body opens at 1.1 s. A 0.1 ms difference can add one update
+    // to the release timer and push coverage below the 67% threshold.
+    expect(run(1.09995)).toMatchObject({ headGrade: 7, grade: 7 });
+    expect(run(1.10005)).toMatchObject({ headGrade: 7, grade: 3 });
+  });
+
   it('matches every inclusive tap band in both directions and times out past nine frames', () => {
     for (const direction of [-1, 1]) {
       for (const frames of [1, 2, 3, 4, 5, 6, 9]) {

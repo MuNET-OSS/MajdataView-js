@@ -1,6 +1,6 @@
 import { firstSample, type ReplayEvent } from './replay';
 import type { ReplayClock } from './replayClock';
-import { noteSpeed, replayAppearance } from './timeline.js';
+import { replayAppearance } from './timeline.js';
 
 /** The final held state and the consumable press edges of one Game update. */
 export class NoteFrame {
@@ -88,7 +88,7 @@ export function addReleaseFrames(seconds: number, step: number, count: number) {
  * completed slot is the next one rented, so members of a Touch group can
  * be visited in a different order from the chart. Jump over idle frames. */
 export function sampleNoteFrames<T extends TimedNote>(
-  notes: T[], events: ReplayEvent[], clock: ReplayClock, create: (note: T) => Visit, tapSpeed = 7.5,
+  notes: T[], events: ReplayEvent[], clock: ReplayClock, create: (note: T) => Visit,
 ) {
   if (!notes.length) return;
   // SettingDefaults.Debug on desktop, in NoteManager.OnPreUpdate order.
@@ -98,9 +98,8 @@ export function sampleNoteFrames<T extends TimedNote>(
   }));
   const frame = new NoteFrame(events, clock);
   const start = firstSample(notes[0].time - 2, clock, (at) => at > notes[0].time - 2);
-  const scroll = noteSpeed(tapSpeed);
   for (const n of notes) {
-    const appear = replayAppearance(n, scroll);
+    const appear = replayAppearance(n);
     const spawn = appear < start ? start : firstSample(appear - 0.15, clock, (at) => f32(at - appear) > f32(-0.15));
     pools[poolOf[n.kind]].pending.push({ appear, spawn, visit: create(n) });
   }

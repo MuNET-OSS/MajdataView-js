@@ -1,14 +1,20 @@
 // Reuses the player pipeline without loading Pixi, audio, PV or player profiles.
 import {
-  decodeReplay, indexReplay, isIndividualPlay, loadReplay, lookupReplay,
+  decodeReplay, indexReplay, isIndividualPlay, loadReplay, lookupReplay, replaySampling,
   type OnlinePlayRecord, type ReplayEvent, type ReplayJudgement,
 } from '../src/core/replay';
-import { gradeNames, type TapCounts } from '../src/core/replayCalibration';
+import { createHash } from 'node:crypto';
+import { replayBreakdown, scoreCategories as categories } from '../src/core/replayScore';
 import { withReplay } from '../src/core/replayChart';
 import { compileChart, readMaidata } from '../src/core/simai.js';
-import { scoreAt, scoreCategory, scoreTimeline } from '../src/core/timeline.js';
+import { scoreAt, scoreTimeline } from '../src/core/timeline.js';
 
-const categories = ['tap', 'hold', 'slide', 'touch', 'break'] as const;
+export { decodeReplay };
+
+const gradeNames = [
+  'miss', 'lateGood', 'lateGreat3rd', 'lateGreat2nd', 'lateGreat', 'latePerfect3rd', 'latePerfect2nd',
+  'perfect', 'fastPerfect2nd', 'fastPerfect3rd', 'fastGreat', 'fastGreat2nd', 'fastGreat3rd', 'fastGood', 'tooFast',
+] as const;
 interface Score {
   id: string;
   hasRecord: boolean;
@@ -16,7 +22,7 @@ interface Score {
   acc: { dx: number; classic: number };
   dxScore: number;
   comboState: number;
-  detail?: Partial<Record<typeof categories[number], TapCounts>> | null;
+  detail?: Partial<Record<typeof categories[number], Record<string, number>>> | null;
   judge_style?: number | null;
 }
 type Step = Pick<ReplayJudgement, 'grade' | 'time' | 'headGrade' | 'slideProgress'> & {
@@ -49,31 +55,46 @@ export function compareTrace(actual: Trace, expected: Trace) {
   return { first, different };
 }
 
-export function checkPlay(score: Score, level: number, text: string, events: ReplayEvent[], frameRate?: number, inputOnly = false) {
-  if (!isIndividualPlay(score) || !score.levelHash ||
-    !Number.isSafeInteger(score.dxScore) || !Number.isInteger(score.comboState) ||
-    !Number.isFinite(score.acc?.dx) || !Number.isFinite(score.acc?.classic)) throw Error('缺少单次游玩的完整成绩');
-  const original = compileChart(readMaidata(text), level);
+/** No score, metadata, or network access. The chart selects the note times and
+ * the input stream supplies every press, release and observed frame. */
+export function replayFromInputs(level: number, text: string, events: readonly ReplayEvent[], frameRate?: number) {
+  if (!Number.isInteger(level) || level < 0 || level > 6) throw Error('难度索引应为 0 到 6 的整数');
+  const fields = readMaidata(text) as Record<string, string>;
+  const original = compileChart(fields, level);
   const inputs = indexReplay(events, frameRate);
-  const reference = !inputOnly && score.judge_style === 0 ? score.detail?.tap : undefined;
-  const { notes, timing } = withReplay(original, inputs, reference);
+  const { notes } = withReplay(original, inputs);
   const timeline = scoreTimeline(notes);
   const final = scoreAt(timeline, timeline.length);
-  const trace: Trace = { levelHash: score.levelHash, notes: new Array(notes.length) };
-  const grades = Array<number>(15).fill(0);
-  const counts = categories.map(() => Array<number>(15).fill(0));
+  // MajSimai's level identity excludes line comments and whitespace.
+  const inote = fields['inote_' + (level + 1)].replace(/\|\|[^\n]*/g, '').replace(/\s+/g, '');
+  const levelHash = createHash('sha256').update(inote).digest('hex');
+  const trace: Trace = { levelHash, notes: new Array(notes.length) };
+  const { counts, grades, byType } = replayBreakdown(notes);
   let slides = 0, arrowChanges = 0;
   for (const { index, time, score: { combo, dxScore } } of timeline) {
     const { kind, judgement } = notes[index];
     const { grade, headGrade, slideProgress } = judgement;
     trace.notes[index] = { kind, time, grade, headGrade, slideProgress, combo, dxScore };
-    grades[grade]++;
-    counts[scoreCategory(notes[index])][grade]++;
     if (kind === 'slide') slides++;
     arrowChanges += slideProgress?.length ?? 0;
   }
-  const recorded = { dxScore: score.dxScore, comboState: score.comboState, dx: score.acc.dx, classic: score.acc.classic };
   const computed = { dxScore: final.dxScore, comboState: final.comboState, dx: final.deluxe, classic: final.classic };
+  const report = {
+    ...replaySampling(inputs), notes: notes.length, slides, arrowChanges, grades, byType,
+    warnings: original.warnings.length, lastCombo: final.combo, maxCombo: final.maxCombo, computed,
+  };
+  return { trace, counts, report };
+}
+
+/** Compare only after the entire input-only run, including its score, has finished. */
+export function checkPlay(score: Score, level: number, text: string, events: ReplayEvent[], frameRate?: number) {
+  const { trace, counts, report } = replayFromInputs(level, text, events, frameRate);
+  if (!isIndividualPlay(score) || !score.levelHash ||
+    !Number.isSafeInteger(score.dxScore) || !Number.isInteger(score.comboState) ||
+    !Number.isFinite(score.acc?.dx) || !Number.isFinite(score.acc?.classic)) throw Error('缺少单次游玩的完整成绩');
+  if (trace.levelHash !== score.levelHash.toLowerCase()) throw Error('谱面文本与单次成绩的难度哈希不匹配');
+  const recorded = { dxScore: score.dxScore, comboState: score.comboState, dx: score.acc.dx, classic: score.acc.classic };
+  const { computed } = report;
   const scoreMatched = recorded.dxScore === computed.dxScore && recorded.comboState === computed.comboState &&
     Math.abs(recorded.dx - computed.dx) < 1e-8 && Math.abs(recorded.classic - computed.classic) < 1e-8;
   const exactScoreMatched = scoreMatched && recorded.dx === computed.dx && recorded.classic === computed.classic;
@@ -83,21 +104,14 @@ export function checkPlay(score: Score, level: number, text: string, events: Rep
       return recorded === computed ? [] : [{ category, grade, recorded, computed }];
     }));
   const detailMatched = detailDifferences ? detailDifferences.length === 0 : null;
-  const calibration = timing && {
-    source: 'detail.tap', offsetMs: timing.offsetMs, tapSpeed: timing.tapSpeed, adjustedFrames: timing.frames.length,
-    maxAdjustmentMs: timing.frames.reduce((max, f) => Math.max(max, Math.abs(f.estimated - f.recorded) * 1000), 0),
+  return {
+    trace,
+    report: { ...report, recorded, scoreMatched, exactScoreMatched, detailMatched, detailDifferences },
   };
-  const report = {
-    frameRate: frameRate ?? null, observedRate: inputs.clock?.anchored ? inputs.clock.fps : null,
-    calibration, detailMatched, detailDifferences, exactScoreMatched,
-    inputs: events.length, notes: notes.length, slides, arrowChanges, grades,
-    warnings: original.warnings.length, lastCombo: final.combo, maxCombo: final.maxCombo, recorded, computed, scoreMatched,
-  };
-  return { trace, report };
 }
 
 /** Use a saved /record response when the score and chart APIs are available separately. */
-export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: number, recording?: OnlinePlayRecord, inputOnly = false) {
+export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: number, recording?: OnlinePlayRecord) {
   if (!/^https?:\/\//i.test(apiBase)) throw Error('命令行需要完整的 HTTP 或 HTTPS API 地址');
   if (recording !== undefined && (typeof recording?.play_record_id !== 'string'
     || recording.play_record_id.toLowerCase() !== id.toLowerCase())) throw Error('游玩 ID 不一致');
@@ -107,5 +121,5 @@ export async function checkOnlinePlay(id: string, apiBase: string, frameRate?: n
   if (!resources?.maidata?.url) throw Error('缺少回放谱面');
   const response = await fetch(new URL(resources.maidata.url, base + '/'), { signal });
   if (!response.ok) throw Error('谱面文本读取失败 (' + response.status + ')');
-  return checkPlay(score, level, await response.text(), events, frameRate, inputOnly);
+  return checkPlay(score, level, await response.text(), events, frameRate);
 }
