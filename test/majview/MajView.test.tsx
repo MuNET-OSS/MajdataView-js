@@ -572,3 +572,28 @@ it('switches the input timestamp rule on the same recording without refetching i
   expect(result.mock.calls.map(([r]) => [r.inputTimestampJudge, r.dxScore])).toEqual([[true, 2], [false, 1], [true, 2]]);
   expect(request).toHaveBeenCalledOnce();
 });
+
+it.each([[60, true], [120, false]] as const)(
+  'recovers pending replay timing after an invalid edit (initial %i Hz, timestamps %s)',
+  async (fps, timestamps) => {
+    const data = [{ version: 1, inputId: 128, state: 1, timestampMs: 1025 }];
+    const valid = '&first=1.014\n&inote_1=(120){4}1,';
+    const result = vi.fn();
+    const onTextError = vi.fn();
+    const show = (chartText: string, rate: number, flag: boolean) => act(async () => root.render(
+      <MajView {...props} chartText={chartText} replay={data} replayFrameRate={rate}
+        replayInputTimestampJudge={flag} onReplayResult={result} onTextError={onTextError} />,
+    ));
+    await show(valid, fps, timestamps);
+    expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 3 }));
+    await show('&inote_1=', 60, false);
+    expect(onTextError).toHaveBeenLastCalledWith(expect.any(String));
+    expect(result).toHaveBeenCalledOnce();
+    await show(valid, 60, false);
+    expect(onTextError).toHaveBeenLastCalledWith(null);
+    expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
+      inputTimestampJudge: false, frameRate: 60, dxScore: 2,
+    }));
+    expect(create).toHaveBeenCalledOnce();
+  },
+);

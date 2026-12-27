@@ -39,8 +39,8 @@ export interface ReplayInputs {
   /** Optional fixed-rate override. Otherwise only use a frame clock for frame-aligned IO. */
   frameRate?: number;
   clock?: ReplayClock;
-  /** Use a recorded press timestamp for head judgments, or the frame that receives it. */
-  inputTimestampJudge: boolean;
+  /** Use recorded presses by default. Set false to judge on the receiving frame. */
+  inputTimestampJudge?: boolean;
 }
 
 export interface ReplaySampling {
@@ -54,7 +54,7 @@ export interface ReplaySampling {
   inputTimestampJudge: boolean;
 }
 
-export function replaySampling({ events, frameRate, clock, inputTimestampJudge }: ReplayInputs): ReplaySampling {
+export function replaySampling({ events, frameRate, clock, inputTimestampJudge = true }: ReplayInputs): ReplaySampling {
   return { inputs: events.length, frameRate: frameRate ?? null, observedRate: clock?.anchored ? clock.fps : null, inputTimestampJudge };
 }
 

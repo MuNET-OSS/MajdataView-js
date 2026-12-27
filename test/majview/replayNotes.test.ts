@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { indexReplay, type ReplayEvent } from '../../src/core/replay';
+import { indexReplay, replaySampling, type ReplayEvent, type ReplayInputs } from '../../src/core/replay';
 import { createReplayClock } from '../../src/core/replayClock';
 import { addReleaseFrames } from '../../src/core/replayNoteFrames';
 import { judgeNotes } from '../../src/core/replayNotes';
@@ -373,6 +373,18 @@ describe('sampled Game updates', () => {
 });
 
 describe('Game InputTimestampJudge', () => {
+  it('defaults older frame traces without a timing option to the recorded press', () => {
+    const note = tap(1, 1.014);
+    const { events, byInput, presses, clock, frameRate } = indexReplay([down(128, 1.025)], 60);
+    const legacy: ReplayInputs = { events, byInput, presses, clock, frameRate };
+    expect(judgeNotes([note], legacy).get(note)?.grade).toBe(7);
+    expect(replaySampling(legacy).inputTimestampJudge).toBe(true);
+
+    const disabled = { ...legacy, inputTimestampJudge: false };
+    expect(judgeNotes([note], disabled).get(note)?.grade).toBe(6);
+    expect(replaySampling(disabled).inputTimestampJudge).toBe(false);
+  });
+
   it.each([0, 128])('can judge a press on channel %i on the processing frame while keeping the event time', (id) => {
     const notes = [tap(1, 1.012), { ...tap(1, 2.012), kind: 'hold', end: 2.212 }];
     const source = [down(id, 1.059), up(id, 1.15), down(id, 2.059)];

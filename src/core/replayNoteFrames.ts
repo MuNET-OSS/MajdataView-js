@@ -29,7 +29,7 @@ export class NoteFrame {
     this.time = time;
     this.next = Infinity;
     this.clicks.clear();
-    const { events, inputTimestampJudge } = this.inputs;
+    const { events, inputTimestampJudge = true } = this.inputs;
     while (this.event < events.length) {
       const e = events[this.event];
       const at = this.clock.frameAtOrAfter(e.time);

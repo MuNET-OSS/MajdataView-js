@@ -792,9 +792,13 @@ function Player({
     if (current.replay) {
       // Resample the same physical IO at the current media time, without a second download.
       try {
-        const inputs = samplingChanged
-          ? indexReplay(current.replay.events, replayFrameRate, replayInputTimestampJudge)
-          : current.replay;
+        // A failed edit can leave the active chart one or more prop changes behind.
+        const active = current.replay;
+        const needsResample = !Object.is(active.frameRate, replayFrameRate)
+          || (active.inputTimestampJudge ?? true) !== replayInputTimestampJudge;
+        const inputs = needsResample
+          ? indexReplay(active.events, replayFrameRate, replayInputTimestampJudge)
+          : active;
         compiled = withReplay(compiled, inputs);
       } catch (cause) {
         failReplay(cause);
