@@ -254,6 +254,7 @@ export class Board {
     host.dataset.renderer = app.renderer.name;
     /** 隐藏所有音符（编辑器里的开关 / 按住 Alt） */
     this.hideNotes = false;
+    this.showJudgementText = ui.showJudgementText ?? true;
   }
   setChart(chart, settings) {
     this.chart = chart;
@@ -273,6 +274,8 @@ export class Board {
   }
   render(time) {
     this.lastTime = time;
+    if (this.judges?.container) this.judges.container.visible = this.showJudgementText ?? true;
+    if (this.slideOk?.container) this.slideOk.container.visible = this.showJudgementText ?? true;
     const profile = this.profile;
     const t0 = profile ? performance.now() : 0;
     this.base.draw('outline', 0, 0);
