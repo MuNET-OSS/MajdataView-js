@@ -287,3 +287,14 @@ describe('fixed-rate slide replay', () => {
     expect(() => judgeSlide({ ...line, end: Number.MAX_VALUE }, indexReplay([], 120))).toThrow();
   });
 });
+
+it('keeps the same slide sensor updates when the click timestamp rule changes', () => {
+  const note = slide('1-5');
+  const events = [
+    ...press(0, 1.401, 1.552), ...press(8, 1.619, 1.743), ...press(16, 1.902, 2.2),
+    ...press(12, 2.152, 2.25), ...press(4, 2.382, 2.489),
+  ];
+  const on = judgeSlide(note, indexReplay(events, 60));
+  expect(on.slideProgress?.length).toBeGreaterThan(0);
+  expect(judgeSlide(note, indexReplay(events, 60, false))).toEqual(on);
+});
