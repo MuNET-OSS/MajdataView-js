@@ -170,12 +170,15 @@ export function indexReplay(source: readonly ReplayEvent[], frameRate?: number):
 }
 
 export class ReplayRequestError extends Error {
-  constructor(readonly status: number) {
+  readonly status: number;
+
+  constructor(status: number) {
     const reason = status === 400 ? '单次游玩 ID 格式错误'
       : status === 404 ? '找不到该次游玩或没有上传回放'
         : status === 500 ? '服务端无法读取回放数据' : '回放请求失败';
     super(`${reason} (${status})`);
     this.name = 'ReplayRequestError';
+    this.status = status;
   }
 }
 

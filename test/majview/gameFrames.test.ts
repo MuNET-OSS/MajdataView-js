@@ -20,8 +20,8 @@ function changes(counts: number[]) {
 function layer() {
   return {
     count: 0, x: 0, y: 0, angle: 0,
-    draw(_key: string, x: number, y: number, angle = 0, sx = 1, _sy = sx, alpha = 1) {
-      if (alpha <= 1e-6 || Math.abs(sx) <= 1e-6) return;
+    draw(_key: string, x: number, y: number, angle = 0, sx = 1, sy = sx, alpha = 1) {
+      if (alpha <= 1e-6 || Math.abs(sx) <= 1e-6 || Math.abs(sy) <= 1e-6) return;
       this.count++;
       if (this.count > 1) return;
       this.x = x;

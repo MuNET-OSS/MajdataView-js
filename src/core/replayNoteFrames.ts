@@ -11,7 +11,13 @@ export class NoteFrame {
   skipped = 0;
   next = Infinity;
 
-  constructor(private readonly events: readonly ReplayEvent[], private readonly fps: number) {}
+  private readonly events: readonly ReplayEvent[];
+  private readonly fps: number;
+
+  constructor(events: readonly ReplayEvent[], fps: number) {
+    this.events = events;
+    this.fps = fps;
+  }
 
   advance(time: number) {
     const index = Math.round(time * this.fps);
