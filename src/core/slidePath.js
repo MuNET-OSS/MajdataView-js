@@ -1,4 +1,4 @@
-import { clamp, lanePoint, slidePoint } from './geometry.js';
+import { clamp, lanePoint, slidePoint, slideShape } from './geometry.js';
 import { slideTable } from './slideTables.js';
 
 // Classic is the Game scene's default connection style. Restart the arrow
@@ -26,13 +26,18 @@ function connect(segments) {
   return { ...last, code, start: first.start, bars, stars, parts, length, roundedEnd: false };
 }
 
-const singles = new WeakMap();
-export function slidePath(start, segments) {
+const modernPaths = new WeakMap(), classicPaths = new WeakMap();
+export function slidePath(start, segments, classic = false, continuous = false) {
+  const singles = classic ? classicPaths : modernPaths;
   const single = segments.length === 1;
-  const shape = single ? segments[0].shape : connect(segments);
+  let shape = single ? segments[0].shape : connect(segments);
+  if (!single && continuous) {
+    // Perfect style spaces poses along the entire path, including joints.
+    shape = slideShape(start, shape.code.slice(1, -1), Number(shape.code.at(-1)));
+  }
   if (single && singles.has(shape)) return singles.get(shape);
   // The full chain may itself be a known slide, e.g. 1-7-5 has the table of 1V75.
-  const table = slideTable(shape.code, start) ?? generatedTable(shape);
+  const table = slideTable(shape.code, start, classic) ?? generatedTable(shape);
   const path = { ...shape, ...table };
   if (single) singles.set(shape, path);
   return path;

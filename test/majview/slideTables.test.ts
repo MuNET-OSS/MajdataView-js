@@ -5,14 +5,16 @@ import { slideTable } from '../../src/core/slideTables.js';
 // Reference cases from MajdataPlay GamePlay/Utils/SlideTablesTests.
 describe('Game slide judge tables', () => {
   it('preserves all 41 predefined queues and the three WiFi branches', () => {
-    expect(Object.keys(tables)).toHaveLength(42);
+    expect(Object.keys(tables)).toHaveLength(43);
     for (const [code, table] of Object.entries(tables)) {
-      expect(slideTable(code), code).toEqual(table);
+      const { classicConst, ...modern } = table;
+      expect(slideTable(code), code).toEqual(modern);
+      if (!code.startsWith('wifi')) expect(slideTable(code, undefined, true)?.slideConst).toBe(classicConst);
       expect(table.slideConst, code).toBeGreaterThan(0);
-      expect(table.queues, code).toHaveLength(code === 'wifi' ? 3 : 1);
+      expect(table.queues, code).toHaveLength(code.startsWith('wifi') ? 3 : 1);
       for (const queue of table.queues) {
         expect(queue[0].sensors, code).toEqual([0]);
-        expect(queue.at(-1)?.last, code).toBe(true);
+        expect(queue.at(-1)?.last, code).toBe(code !== 'wifiClassic' || queue !== table.queues[1]);
         let previous = -1;
         for (const area of queue) {
           expect(area.finish, code).toBeGreaterThanOrEqual(area.on);
@@ -40,7 +42,7 @@ describe('Game slide judge tables', () => {
     const circle = slideTable('3P9K5')!;
     expect(circle.slideConst).toBe(0.078);
     expect(circle.queues[0].flatMap((a) => a.sensors)).toEqual([2, 1, 0, 7, 6, 5, 4]);
-    expect(slideTable('1P33K4')).toEqual(tables['1P3P3K4']);
+    expect(slideTable('1P33K4')).toEqual(slideTable('1P3P3K4'));
     expect(slideTable('8Q77K5')?.queues[0].flatMap((a) => a.sensors))
       .toEqual([7, 15, 16, 12, 5, 6, 15, 16, 12, 4]);
     expect(slideTable('1B37K5')?.queues[0].flatMap((a) => a.sensors))
@@ -50,6 +52,10 @@ describe('Game slide judge tables', () => {
   it('rotates WiFi alternatives without rotating C or mutating the source', () => {
     const wifi = slideTable('wifi', 3)!;
     expect(wifi.slideConst).toBe(0.16287);
+    const classic = slideTable('wifi', 3, true)!;
+    expect(classic.slideConst).toBe(0.2106);
+    expect(classic.queues[1].map((x) => x.sensors)).toEqual([[2], [10], [16]]);
+    expect(classic.queues[1].at(-1)?.last).toBe(false);
     expect(wifi.queues.map((queue) => queue.map((a) => a.sensors))).toEqual([
       [[2], [9], [8], [7, 24]],
       [[2], [10], [16], [6, 14]],
