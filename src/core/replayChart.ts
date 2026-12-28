@@ -2,10 +2,15 @@ import type { ReplayInputs } from './replay';
 import { autoNote } from './autoNotes';
 import { judgeNotes } from './replayNotes';
 import { autoSlide, judgeSlide } from './replaySlide';
-import type { compileChart } from './simai.js';
+import { compileChart } from './simai.js';
 
-// The original chart times still drive approach animations, answer sounds and the
-// editor timeline. Only the note results and input indicators depend on this play.
+/** Compile a play once from the original chart and its own captured settings. */
+export function compileReplay(fields: Record<string, string>, level: number, replay: ReplayInputs) {
+  return withReplay(compileChart(fields, level, replay.settings), replay);
+}
+
+// The chart already carries the applied audio/display offsets and placements.
+// Only the judgment engine consumes judge and touch-panel offsets.
 export function withReplay(chart: ReturnType<typeof compileChart>, replay: ReplayInputs) {
   const results = judgeNotes(chart.notes, replay);
   const notes = chart.notes.map((n) => ({

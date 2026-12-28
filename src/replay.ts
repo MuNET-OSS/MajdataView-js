@@ -3,7 +3,7 @@ import { defaultCover } from './skin';
 import type { MajViewProps } from './MajView';
 
 export { ReplayRequestError };
-export type { GameIORecord, OnlinePlayRecord, ReplayData } from './core/replay';
+export type { OnlinePlayRecord, PlaybackFrame, PlaybackInput, PlaybackRandomMap, PlaybackRecord, PlaybackSettings, ReplayData } from './core/replay';
 
 interface ReplayChartOptions {
   apiBase?: string;

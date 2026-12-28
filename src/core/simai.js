@@ -1,5 +1,6 @@
 import { slideShape } from './geometry.js';
 import { slidePath } from './slidePath.js';
+import { placement } from './replayPlacement.js';
 
 // A JavaScript port of MajSimai 3.0.1 (https://github.com/TeamMajdata/MajSimai), the Simai
 // interpreter MajdataPlay uses. The chart model, the flags and the timings follow that
@@ -965,14 +966,22 @@ function foldedSources(notes) {
   return sources;
 }
 
-export function compileChart(fields, difficulty) {
+/** @param {import('./playbackRecord').PlaybackSettings} [playback] Effective Game settings for a recorded play. */
+export function compileChart(fields, difficulty, playback = undefined) {
   const text = fields['inote_' + (difficulty + 1)];
   if (!text) throw Error('This difficulty has no chart.');
-  const offset = Number(fields['first_' + (difficulty + 1)] ?? fields.first ?? 0);
+  const first = Number(fields['first_' + (difficulty + 1)] ?? fields.first ?? 0);
   // GamePlayManager passes a Single to AddOffset, which adds it to Double
   // timing points. Keep the exact authoring times for the editor and audio.
-  const gameOffset = f32(offset);
+  const gameOffset = f32(f32(first) + (playback?.audio_offset_sec ?? 0));
   if (!Number.isFinite(gameOffset)) throw Error('Invalid chart offset.');
+  const display = playback?.display_offset_sec ?? 0;
+  // AddOffset operates twice on Double timing points. Do not fold the
+  // display correction into the first Single operand or into click times.
+  const at = (seconds) => seconds + (playback ? gameOffset : first) - display;
+  const maps = playback?.random_maps;
+  let mapIndex = -1;
+  let moved = playback && (playback.mirror !== 'off' || playback.rotation) ? placement(playback) : null;
 
   const parsed = parseChart(text);
   const notes = [];
@@ -981,8 +990,12 @@ export function compileChart(fields, difficulty) {
   // The BPM at the start of the chart, which schedules the count-in clocks.
   const firstBpm = parsed.commaTimings.find((timing) => timing.bpm > 0)?.bpm ?? 0;
 
-  for (const timingPoint of parsed.noteTimings) {
-    const time = timingPoint.time + offset;
+  if (maps && maps.at(-1).point_index >= parsed.noteTimings.length) throw Error('随机排键与谱面时点不符');
+  for (const [pointIndex, timingPoint] of parsed.noteTimings.entries()) {
+    if (maps?.[mapIndex + 1]?.point_index === pointIndex) {
+      moved = placement(playback, maps[++mapIndex].areas);
+    }
+    const time = at(timingPoint.time);
     const speed = timingPoint.hs;
 
     // MajSimai's lenient reader accepts any digit. Only 1–8 name playable
@@ -1019,13 +1032,23 @@ export function compileChart(fields, difficulty) {
       // NoteLoader creates each folded path once and spawns all of its
       // heads together. Preserve the chart indices for seeking and export.
       n.slideOrder = slideOrder++;
-      n.travel = note.slideStart + offset;
-      const gameTravel = f32(note.slideStart + gameOffset);
+      n.travel = at(note.slideStart);
+      const gameTravel = f32(note.slideStart + gameOffset - display);
       if (gameTravel !== f32(n.travel)) n.gameTravel = gameTravel;
       n.end = n.travel + note.slideTime;
       try {
         n.segments = slideSegments(note, timingPoint.bpm, note.slideTime, n.travel);
-        n.slidePath = slidePath(note.start, n.segments);
+        if (moved) {
+          const move = moved.slide(note.start);
+          n.lane = moved.lane(note.start);
+          for (const segment of n.segments) {
+            const to = move.key(segment.to);
+            const code = segment.shape.wifi ? null : move.code(segment.shape.code);
+            segment.shape = code ? slideShape(Number(code[0]), code.slice(1, -1), to) : slideShape(n.lane, 'w', to);
+            segment.to = to;
+          }
+        }
+        n.slidePath = slidePath(n.lane, n.segments, playback?.judge_mode === 'classic', playback?.continuous_slide_path);
       } catch (error) {
         // MajSimai reads the path without checking the shape; the renderer cannot draw an
         // invalid one, so it is skipped the way the previous parser skipped it.
@@ -1079,6 +1102,11 @@ export function compileChart(fields, difficulty) {
       }
     }
 
+    if (moved) {
+      for (const n of group) {
+        if (n.kind !== 'slide') n.lane = moved.lane(n.lane, n.area);
+      }
+    }
     // The renderer links the two ring buttons of an each with a line.
     const ring = group.filter((n) => !n.mine && (n.kind === 'tap' || n.kind === 'star' || n.kind === 'hold'));
     if (ring.length > 1) {
@@ -1087,7 +1115,7 @@ export function compileChart(fields, difficulty) {
       const delta = (b - a + 8) % 8;
       if (delta) ring[0].link = { lane: delta > 4 ? b : a, length: Math.min(delta, 8 - delta) };
     }
-    const gameTime = f32(timingPoint.time + gameOffset);
+    const gameTime = f32(timingPoint.time + gameOffset - display);
     if (gameTime !== f32(time)) {
       for (const n of group) n.gameTime = gameTime;
     }
@@ -1098,6 +1126,6 @@ export function compileChart(fields, difficulty) {
   notes.sort((a, b) => a.time - b.time);
   // The seek bar's timeline draws one label per BPM change and one tick per comma, so the
   // comma timing points go out with the notes, shifted like the notes are.
-  const commaTimings = parsed.commaTimings.map((timing) => ({ ...timing, time: timing.time + offset }));
+  const commaTimings = parsed.commaTimings.map((timing) => ({ ...timing, time: at(timing.time) }));
   return { notes, warnings, firstBpm, last: notes.reduce((end, n) => Math.max(end, n.end), 0), commaTimings };
 }

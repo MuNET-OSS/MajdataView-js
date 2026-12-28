@@ -1,13 +1,14 @@
-import { firstSample, type ReplayInputs } from './replay';
+import { firstSample, type ReplayEvent, type ReplayInputs } from './replay';
 import type { ReplayClock } from './replayClock';
 import { replayAppearance } from './timeline.js';
 
 /** The final held state and the consumable press edges of one Game update. */
 export class NoteFrame {
   readonly down = new Uint8Array(256);
-  private readonly clicks = new Map<number, { times: number[]; cursor: number }>();
+  private readonly previous = new Uint8Array(8);
+  private readonly clicks = new Map<number, { events: ReplayEvent[]; cursor: number }>();
   private event = 0;
-  private index = 0;
+  index = 0;
   time = 0;
   skipped = 0;
   delta = 0;
@@ -21,47 +22,62 @@ export class NoteFrame {
     this.clock = clock;
   }
 
-  advance(time: number) {
-    const index = this.clock.frameAtOrAfter(time);
-    this.delta = f32(this.clock.anchored ? time - this.clock.timeAt(index - 1) : 1 / this.clock.fps);
-    this.skipped = index - this.index - 1;
+  advance(time: number, index = this.clock.frameAtOrAfter(time)) {
+    const frames = this.inputs.frames;
+    this.delta = frames ? frames[index].delta
+      : f32(this.clock.anchored ? time - this.clock.timeAt(index - 1) : 1 / this.clock.fps);
+    this.skipped = frames ? 0 : index - this.index - 1;
+    for (let i = 0; i < 8; i++) this.previous[i] = this.down[i];
     this.index = index;
     this.time = time;
     this.next = Infinity;
     this.clicks.clear();
-    const { events, inputTimestampJudge = true } = this.inputs;
+    const { events } = this.inputs;
     while (this.event < events.length) {
       const e = events[this.event];
-      const at = this.clock.frameAtOrAfter(e.time);
+      const at = e.frameIndex ?? this.clock.frameAtOrAfter(e.time);
       if (at > index) {
         this.next = this.clock.timeAt(at);
         break;
       }
       this.event++;
       this.down[e.inputId] = e.state;
-      if (!e.state || at < index) continue;
+      if (!e.state || e.heldOnly || at < index) continue;
       let queue = this.clicks.get(e.inputId);
       if (!queue) {
-        queue = { times: [], cursor: 0 };
+        queue = { events: [], cursor: 0 };
         this.clicks.set(e.inputId, queue);
       }
-      // IORecorder keeps the press time in either mode. NoteManager switches
-      // only the time used to judge a click, never the frame publishing its state.
-      queue.times.push(f32(inputTimestampJudge ? e.pressTime ?? e.time : time));
+      queue.events.push(e);
     }
   }
 
-  // NoteManager consumes out-of-window timestamps, then tries the next one.
+  // ButtonRingForTouch merges held states on the outer ring for this
+  // update only. The previous-frame sensor status remains unmerged.
+  sensorDown(id: number) {
+    return !!this.down[id] || (id < 8 && !!this.inputs.settings?.button_ring_for_touch && !!this.down[128 + id]);
+  }
+
+  wasSensorDown(id: number) {
+    return !!this.previous[id];
+  }
+
   click(id: number, from = -Infinity, to = Infinity) {
     const queue = this.clicks.get(id);
-    while (queue && queue.cursor < queue.times.length) {
-      const at = queue.times[queue.cursor++];
+    const offset = id < 128 ? this.inputs.settings?.touch_panel_offset_sec ?? 0 : 0;
+    while (queue && queue.cursor < queue.events.length) {
+      const e = queue.events[queue.cursor++];
+      const mapped = this.inputs.frames ? e.pressTime : e.pressTime ?? e.time;
+      // TryGetClickJudgeTime only runs the extra window check when mapping
+      // succeeds. The receiving frame has already passed the note's check.
+      if (this.inputs.inputTimestampJudge === false || mapped === undefined) return f32(f32(this.time) - offset);
+      const at = f32(f32(mapped) - offset);
       if (at >= from && at <= to) return at;
     }
   }
 
   wake(time = this.clock.timeAt(this.index + 1)) {
-    if (time > this.time && time < this.next) this.next = time;
+    if (!this.inputs.frames && time > this.time && time < this.next) this.next = time;
   }
 }
 
@@ -100,7 +116,7 @@ export function sampleNoteFrames<T extends TimedNote>(
     pending: [] as { appear: number; spawn: number; visit: Visit }[],
   }));
   const frame = new NoteFrame(inputs, clock);
-  const start = firstSample(notes[0].time - 2, clock, (at) => at > notes[0].time - 2);
+  const start = inputs.frames?.[0].time ?? firstSample(notes[0].time - 2, clock, (at) => at > notes[0].time - 2);
   for (const n of notes) {
     const appear = replayAppearance(n);
     const spawn = appear < start ? start : firstSample(appear - 0.15, clock, (at) => f32(at - appear) > f32(-0.15));
@@ -109,8 +125,11 @@ export function sampleNoteFrames<T extends TimedNote>(
   for (const pool of pools) pool.pending.sort((a, b) => a.appear - b.appear);
   frame.next = start;
   let remaining = notes.length;
+  // A real frame can carry a zero music-time increment and a nonzero
+  // hold delta. Never merge it with another update or synthesize the tail.
+  let recordedIndex = 0;
   while (remaining && Number.isFinite(frame.next)) {
-    frame.advance(frame.next);
+    frame.advance(frame.next, inputs.frames ? recordedIndex++ : undefined);
     for (const { slots, free } of pools) {
       for (let i = 0; i < slots.length; i++) {
         if (!slots[i]?.(frame)) continue;
@@ -132,6 +151,7 @@ export function sampleNoteFrames<T extends TimedNote>(
         frame.wake();
       }
     }
+    if (inputs.frames) frame.next = inputs.frames[recordedIndex]?.time ?? Infinity;
   }
-  if (remaining) throw Error('回放判定时间超出可采样范围');
+  if (remaining) throw Error('回放结束时仍有未结算的音符');
 }

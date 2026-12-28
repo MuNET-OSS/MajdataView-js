@@ -277,9 +277,9 @@ export function displayIndex(notes, settings, fps, autoplay = false) {
       const head = n.judgement?.headTime ?? n.time + (n.mine ? 3 / 60 : 0);
       const time = autoplay && fps && !n.mine ? (Math.round(head * fps) + 1) / fps : head;
       if (time <= judgementTime(n))
-        resets.push({ time, slot, pool, order, until: n.mine ? time : judgementTime(n) });
+        resets.push({ time, frame: n.judgement?.headFrameIndex, slot, pool, order, until: n.mine ? time : judgementTime(n) });
     }
-    resets.push({ time: judgementTime(n), slot, pool, order, entry });
+    resets.push({ time: judgementTime(n), frame: n.judgement?.frameIndex, slot, pool, order, entry });
   }
   const effects = new Map(), texts = new Map(), holdUntil = new Map();
   for (const { time, slot, entry, until } of resets.sort(reportOrder)) {
@@ -310,7 +310,7 @@ export function displayIndex(notes, settings, fps, autoplay = false) {
 // All firework notes trigger the same scene object, including simultaneous hits.
 export function hanabiTimeline(notes) {
   return notes.filter((n) => n.firework && hit(n.judgement?.grade) && (n.kind === 'touch' || n.kind === 'touchHold'))
-    .map((n, i) => ({ n, time: judgementTime(n), pool: updateOrder[n.kind], order: n.judgement?.order ?? i }))
+    .map((n, i) => ({ n, time: judgementTime(n), frame: n.judgement?.frameIndex, pool: updateOrder[n.kind], order: n.judgement?.order ?? i }))
     .sort(reportOrder)
     .map(({ n, time }) => ({ time, area: n.area, lane: n.lane }));
 }
@@ -318,7 +318,7 @@ export function hanabiTimeline(notes) {
 // NoteManager.OnPreUpdate visits pools in this order. In particular a break star
 // uses the tap pool and TouchHold resolves after Touch despite counting as Hold.
 const updateOrder = { tap: 0, star: 0, hold: 1, slide: 2, touch: 3, touchHold: 4 };
-const reportOrder = (a, b) => a.time - b.time || a.pool - b.pool
+const reportOrder = (a, b) => a.time - b.time || (a.frame ?? 0) - (b.frame ?? 0) || a.pool - b.pool
   || (a.appear ?? 0) - (b.appear ?? 0) || a.order - b.order;
 
 export { scoreCategory };
@@ -331,6 +331,7 @@ export function scoreTimeline(notes) {
     .map((n, index) => ({
       index,
       time: judgementTime(n),
+      frame: n.judgement?.frameIndex,
       pool: updateOrder[n.kind],
       // SlideUpdater keeps a stable sort by the unquantized appearance
       // time. A folded path reports Multiple copies in one call.

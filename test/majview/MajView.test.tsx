@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import MajView, { MajViewHost, type MajViewProps } from '../../src';
+import { recording } from './recording';
 import { Transport } from '../../src/core/audio.js';
 import { ARROW_SEEK_SEC, KEY_FAST_RATE, LONG_PRESS_MS } from '../../src/core/gestures.js';
 
@@ -121,11 +122,7 @@ it('downloads the video again after an error, and gives up if it fails right awa
   load.mockRestore();
 });
 
-const replay = [
-  { version: 1, inputId: 128, state: 1, timestampMs: -60 },
-  { version: 1, inputId: 128, state: 0, timestampMs: 40 },
-  { version: 1, inputId: 1, state: 1, timestampMs: 500 },
-];
+const replay = recording([[-0.06, 128, 1], [0.04, 128, 0], [0.5, 1, 1]], {}, 1000, 3);
 
 it('uses provided IO in preference to a URL, rejudges live edits and returns to autoplay', async () => {
   const request = vi.fn();
@@ -137,12 +134,12 @@ it('uses provided IO in preference to a URL, rejudges live edits and returns to 
   expect(container.querySelector('.majview-replay')?.textContent).toBe('回放');
   const initial = board.setChart.mock.lastCall![0];
   expect(initial.notes.map((n: { judgement: { grade: number } }) => n.judgement.grade)).toEqual([10, 7, 0, 0]);
-  expect(initial.replay.presses[128]).toEqual([{ start: -0.06, end: 0.04 }]);
+  expect(initial.replay.presses[128]).toEqual([{ start: Math.fround(-0.06), end: Math.fround(0.04) }]);
 
   await render({ replay, chartText: '&inote_1=(120){4}3,2,' });
   const edit = board.setChart.mock.lastCall![0];
   expect(edit.replay).toBe(initial.replay);
-  expect(edit.notes[0].judgement).toEqual({ time: 0.15, grade: 0 });
+  expect(edit.notes[0].judgement).toMatchObject({ time: Math.fround(0.151), grade: 0 });
   expect(initial.notes[0].judgement.grade).toBe(10);
 
   await render({ replay: null });
@@ -156,7 +153,7 @@ it('cancels replaced replay requests and applies a seek that arrived during load
   let resolve!: (response: Response) => void;
   const request = vi.fn()
     .mockReturnValueOnce(new Promise<Response>((done) => { resolve = done; }))
-    .mockResolvedValueOnce(Response.json({ records: replay }));
+    .mockResolvedValueOnce(Response.json(replay));
   vi.stubGlobal('fetch', request);
   const onReplayError = vi.fn();
   const render = (replayUrl: string) => act(async () => root.render(
@@ -179,21 +176,21 @@ it('surfaces bad recordings separately from chart errors and recovers on a new p
   const render = (data: MajViewProps['replay']) => act(async () => root.render(
     <MajView {...props} replay={data} onReplayError={onReplayError} onTextError={onTextError} />,
   ));
-  await render({ records: null });
+  await render({ playback_record: null } as unknown as MajViewProps['replay']);
   expect(container.querySelector('[role="status"]')?.textContent).toContain('回放加载失败');
   expect(onReplayError).toHaveBeenCalledWith(expect.any(Error));
   expect(onTextError).toHaveBeenLastCalledWith(null);
   expect(container.querySelector('button[aria-label="播放"]')?.hasAttribute('disabled')).toBe(true);
   expect(board.setChart).not.toHaveBeenCalled();
-  await render(new Uint8Array([129, 128, 0, 0, 0, 0]));
+  await render(recording([[0, 128, 1]]));
   expect(container.querySelector('[role="status"]')).toBeNull();
-  expect(board.setChart.mock.lastCall![0].notes[0].judgement).toEqual({ time: 0, grade: 7 });
+  expect(board.setChart.mock.lastCall![0].notes[0].judgement).toMatchObject({ time: 0, grade: 7 });
 });
 
 it('loads a single mmfcapi play and only re-requests when its identity changes', async () => {
   const first = '123456789abcdef012345678', second = '23456789abcdef0123456789';
   const request = vi.fn()
-    .mockResolvedValueOnce(Response.json({ play_record_id: first, records: replay }))
+    .mockResolvedValueOnce(Response.json({ play_record_id: first, ...replay }))
     .mockResolvedValueOnce(Response.json({ code: 40400, message: 'No such replay' }, { status: 404 }));
   vi.stubGlobal('fetch', request);
   const onReplayError = vi.fn();
@@ -217,7 +214,7 @@ it('keeps an external stop command pending while the replay loads', async () => 
   await act(async () => root.render(
     <MajView {...props} replayUrl="/play" seekTo={{ seconds: 0.6, key: 2 }} command={{ type: 'stop', key: 3 }} />,
   ));
-  await act(async () => resolve(Response.json({ records: replay })));
+  await act(async () => resolve(Response.json(replay)));
   expect(board.render).toHaveBeenCalledWith(0.6);
   expect(board.render).toHaveBeenLastCalledWith(-2);
 });
@@ -229,9 +226,9 @@ it('jumps to the new play when the source and jump change together', async () =>
   await act(async () => root.render(
     <MajView {...props} replayUrl="/play" jump={{ kind: 'combo', value: 3, key: 1 }} />,
   ));
-  await act(async () => resolve(Response.json({ records: replay })));
-  // The third note misses 150 ms after the 1.0 s target, then the jump adds 1 ms.
-  expect(board.render.mock.lastCall![0]).toBeCloseTo(1.151);
+  await act(async () => resolve(Response.json(replay)));
+  // The third note misses on the first update more than 150 ms after the 1.0 s target, then the jump adds 1 ms.
+  expect(board.render.mock.lastCall![0]).toBeCloseTo(1.152, 6);
 
   await act(async () => root.render(
     <MajView {...props} jump={{ kind: 'combo', value: 3, key: 2 }} />,
@@ -240,13 +237,11 @@ it('jumps to the new play when the source and jump change together', async () =>
   expect(board.render.mock.lastCall![0]).toBeCloseTo(59 / 60 + 0.001);
 });
 
-it.each([undefined, 1000])('keeps a combo jump between distinct replay results at %s Hz', async (fps) => {
-  const data = [0, 0, fps ? 10_000 : 1].map((ticks, i) => ({
-    version: 1, inputId: 128 + i, state: 1, timestampTicks: 10_000_000 + ticks,
-  }));
+it.each([120, 1000])('keeps a combo jump between distinct replay results at %s Hz', async (fps) => {
+  const data = recording([[1, 128, 1], [1, 129, 1], [1 + 1 / fps, 130, 1]], {}, fps);
   const jump = (value: number) => act(async () => root.render(
     <MajView {...props} chartText={'&first=1\n&inote_1=(120){4}1/2/3,'} replay={data}
-      replayFrameRate={fps} jump={{ kind: 'combo', value, key: value }} />,
+      jump={{ kind: 'combo', value, key: value }} />,
   ));
   await jump(1);
   const times = board.setChart.mock.lastCall![0].notes.map((n: { judgement: { time: number } }) => n.judgement.time);
@@ -390,12 +385,10 @@ it.each(['seek', 'gesture'])('stops the player and host at the replay end on %s'
 
 it('reserves the final replay animation after First changes, including while audio is pending', async () => {
   const load = useLocalTrack(3.6);
-  const data = [
-    [9, 1100, 1], [9, 1400, 0], [2, 2300, 1], [2, 2400, 0],
-  ].map(([inputId, timestampMs, state]) => ({ version: 1, inputId, timestampMs, state }));
+  const data = recording([[1.1, 9, 1], [1.4, 9, 0], [2.3, 2, 1], [2.4, 2, 0]], {}, 120);
   const show = (first: number, seekTo?: MajViewProps['seekTo']) => act(async () => root.render(
     <MajView {...props} chartText={'&first=' + first + '\n&inote_1=(120){4}1?-3[2:1],'} replay={data}
-      replayFrameRate={120} settingsOpen seekTo={seekTo} />,
+      settingsOpen seekTo={seekTo} />,
   ));
   const end = () => Number(container.querySelector<HTMLInputElement>('input[aria-label="播放位置"]')!.max);
   try {
@@ -430,7 +423,7 @@ it('reserves the final replay animation after First changes, including while aud
 
 it.each([false, true])('preserves early input and clamps both ends on First changes (audio %s)', async (ready) => {
   const load = useLocalTrack(0.2);
-  const data = [{ version: 1, inputId: 128, state: 1, timestampMs: -2250 }];
+  const data = recording([[-2.25, 128, 1]]);
   const onTime = vi.fn();
   const show = (seekTo?: MajViewProps['seekTo']) => act(async () => root.render(
     <MajView {...props} replay={data} settingsOpen onTime={onTime} seekTo={seekTo} />,
@@ -480,7 +473,7 @@ it('resamples autoplay in place without changing IO timing or enabling replay fe
   await show(120, replay);
   const actual = board.setChart.mock.lastCall![0];
   expect(actual.autoplayFrameRate).toBeUndefined();
-  expect(actual.notes[0].judgement.time).toBeCloseTo(1.157, 9);
+  expect(actual.notes[0].judgement.time).toBeCloseTo(1.158, 6);
   expect(actual.notes[0].judgement.grade).toBe(0);
   await show(240, replay);
   expect(board.setChart.mock.lastCall![0]).toBe(actual);
@@ -489,7 +482,7 @@ it('resamples autoplay in place without changing IO timing or enabling replay fe
 
 it('rewinds to the new lead-in on a simultaneous local replay switch and stop', async () => {
   await act(async () => root.render(<MajView {...props} />));
-  const early = [{ ...replay[0], timestampMs: -3250 }];
+  const early = recording([[-3.25, 128, 1]]);
   await act(async () => root.render(
     <MajView {...props} replay={early} command={{ type: 'stop', key: 1 }} />,
   ));
@@ -522,50 +515,19 @@ it('preloads the demo clock once and applies the selected replay speed', async (
   }
 });
 
-it('rejudges a recording at the selected Game update rate without refetching or seeking', async () => {
-  const recorded = [{ version: 1, inputId: 128, state: 1, timestampMs: 1155 }];
-  const request = vi.fn(async () => Response.json({ records: recorded }));
-  vi.stubGlobal('fetch', request);
-  const show = (replayFrameRate?: number, chartText = '&first=1.007\n&inote_1=(120){4}1,') => act(async () =>
-    root.render(<MajView {...props} chartText={chartText} replayUrl="/session" replayFrameRate={replayFrameRate}
-      seekTo={{ key: 1, seconds: 0.6 }} />));
-  const result = () => board.setChart.mock.lastCall![0].notes[0].judgement;
-  await show();
-  expect(result()).toMatchObject({ time: 1.155, grade: 1 });
-  await show(120);
-  expect(result()).toMatchObject({ time: 139 / 120, grade: 0 });
-  expect(board.render).toHaveBeenLastCalledWith(0.6);
-  await show(60, '&first=1.155\n&inote_1=(120){4}1,');
-  expect(result()).toMatchObject({ time: 70 / 60, grade: 7 });
-  await show();
-  expect(result()).toMatchObject({ time: 1.155, grade: 1 });
-  expect(request).toHaveBeenCalledOnce();
-  expect(create).toHaveBeenCalledOnce();
-});
-
-it('uses the most recent update rate after a pending download and recovers invalid rates', async () => {
-  let resolve!: (response: Response) => void;
-  const request = vi.fn(() => new Promise<Response>((done) => { resolve = done; }));
-  vi.stubGlobal('fetch', request);
+it('never fills in a truncated recording with perfect hits or guessed tail frames', async () => {
   const onReplayError = vi.fn();
-  const show = (replayFrameRate: number) => act(async () =>
-    root.render(<MajView {...props} replayUrl="/session" replayFrameRate={replayFrameRate} onReplayError={onReplayError} />));
-  await show(60);
-  await show(120);
-  expect(request).toHaveBeenCalledOnce();
-  await act(async () => resolve(Response.json({ records: replay })));
-  expect(board.setChart.mock.lastCall![0].replay.frameRate).toBe(120);
-  await show(-1);
-  expect(onReplayError).toHaveBeenCalledOnce();
-  expect(container.querySelector('[role="status"]')?.textContent).toContain('帧率');
-  expect(container.querySelector('.majview-replay')).toBeNull();
-  await show(240);
-  await act(async () => resolve(Response.json({ records: replay })));
-  expect(board.setChart.mock.lastCall![0].replay.frameRate).toBe(240);
-  expect(container.querySelector('[role="status"]')).toBeNull();
+  const onReplayResult = vi.fn();
+  const short = recording([[0, 128, 1]], {}, 60, 0.1);
+  await act(async () => root.render(
+    <MajView {...props} replay={short} onReplayError={onReplayError} onReplayResult={onReplayResult} />,
+  ));
+  expect(onReplayError).toHaveBeenCalledWith(expect.any(Error));
+  expect(onReplayResult).not.toHaveBeenCalled();
+  expect(board.setChart).not.toHaveBeenCalled();
 });
 
-it.each(['resample', 'replace'])('keeps pending audio only for the same replay (%s)', async (change) => {
+it.each(['edit', 'replace'])('keeps pending audio only for the same replay (%s)', async (change) => {
   vi.stubGlobal('AudioContext', class {
     async resume() {}
     close() {}
@@ -577,25 +539,25 @@ it.each(['resample', 'replace'])('keeps pending audio only for the same replay (
     start: vi.fn(), setChart: vi.fn(), move: vi.fn(), setFirstOffset: vi.fn(),
     dispose: vi.fn(), events: [], samples: {}, time: 0, duration: 10, rate: 1,
   };
-  const show = (replayFrameRate?: number, data = replay) => act(async () => root.render(
-    <MajView {...props} judgeArea replay={data} replayFrameRate={replayFrameRate} command={{ type: 'playPause', key: 1 }} />,
+  const show = (chartText = props.chartText, data = replay) => act(async () => root.render(
+    <MajView {...props} judgeArea replay={data} chartText={chartText} command={{ type: 'playPause', key: 1 }} />,
   ));
   try {
     await show();
     expect(container.querySelector('[role="status"]')?.textContent).toContain('加载音乐');
     if (change === 'replace') {
-      await show(120, replay.slice(0, 2));
+      await show(undefined, recording([[0, 128, 1], [0.1, 128, 0]]));
       await act(async () => ready(audio as unknown as Transport));
       expect(audio.dispose).toHaveBeenCalledOnce();
       expect(audio.start).not.toHaveBeenCalled();
       expect(board.setChart.mock.lastCall![0].replay.events).toHaveLength(2);
       return;
     }
-    await show(120);
+    await show('&inote_1=(120){4}1,2,');
     expect(container.querySelector('[role="status"]')?.textContent).toContain('加载音乐');
     await act(async () => ready(audio as unknown as Transport));
     expect(load).toHaveBeenCalledOnce();
-    expect(audio.setChart.mock.lastCall![0].replay.frameRate).toBe(120);
+    expect(audio.setChart.mock.lastCall![0].replay.frames).toHaveLength(replay.playback_record.frames.length);
     expect(audio.start).toHaveBeenCalledOnce();
     expect(audio.dispose).not.toHaveBeenCalled();
     expect(container.querySelector('[role="status"]')).toBeNull();
@@ -604,70 +566,46 @@ it.each(['resample', 'replace'])('keeps pending audio only for the same replay (
   }
 });
 
-it('reports the independently computed score on load and on resampling without downloading IO again', async () => {
+it('reports the recorded frame count and preserves the timing rule across player changes and edits', async () => {
   const playRecordId = '126789abcdef012345678abc';
-  const request = vi.fn(async () => Response.json({
-    play_record_id: playRecordId, records: [{ version: 1, state: 1, inputId: 0, timestampMs: 1149 }],
-  }));
+  const data = recording([[1.07, 0, 1, 1.012]], { input_timestamp_judge: false });
+  const request = vi.fn(async () => Response.json({ play_record_id: playRecordId, ...data }));
   vi.stubGlobal('fetch', request);
-  const result = vi.fn();
-  const show = (replayFrameRate?: number) => act(async () => root.render(
-    <MajView {...props} playRecordId={playRecordId} chartText={'&first=1\n&inote_1=(120){4}1,'}
-      onReplayResult={result} replayFrameRate={replayFrameRate} />,
+  const result = vi.fn(), textError = vi.fn();
+  const valid = '&first=1.012\n&inote_1=(120){4}1,';
+  const show = (chartText: string, rate: number) => act(async () => root.render(
+    <MajView {...props} playRecordId={playRecordId} chartText={chartText}
+      autoplayFrameRate={rate} onReplayResult={result} onTextError={textError} />,
   ));
-  await show();
+  await show(valid, 60);
   expect(board.setChart.mock.lastCall![2]).toBe(true);
   expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
-    dxScore: 0, dx: 50, classic: 50, comboState: 1, inputs: 1, observedRate: null, frameRate: null,
+    dxScore: 1, dx: 80, classic: 80, comboState: 2, inputs: 1, frames: 801, inputTimestampJudge: false,
   }));
-  await show(30);
-  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
-    dxScore: 0, dx: 0, classic: 0, comboState: 0, inputs: 1, observedRate: null, frameRate: 30,
-  }));
-  await show();
-  expect(result).toHaveBeenCalledTimes(3);
+  await show(valid, 240);
+  expect(result).toHaveBeenCalledOnce();
+  await show('&inote_1=', 120);
+  expect(textError).toHaveBeenLastCalledWith(expect.any(String));
+  await show(valid.replace('1.012', '1.07'), 120);
+  expect(textError).toHaveBeenLastCalledWith(null);
+  expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 3, inputTimestampJudge: false }));
   expect(request).toHaveBeenCalledOnce();
 });
 
-it('switches the input timestamp rule on the same recording without refetching it', async () => {
-  const playRecordId = '126789abcdef012345678abc';
-  const request = vi.fn(async () => Response.json({
-    play_record_id: playRecordId, records: [{ version: 1, state: 1, inputId: 0, timestampMs: 1059 }],
-  }));
+it.each([true, false])('uses the recorded click mode during a pending request (%s)', async (enabled) => {
+  let resolve!: (response: Response) => void;
+  const request = vi.fn(() => new Promise<Response>((done) => { resolve = done; }));
   vi.stubGlobal('fetch', request);
+  const data = recording([[1.07, 0, 1, 1.012]], { input_timestamp_judge: enabled });
   const result = vi.fn();
-  const show = (flag?: boolean) => act(async () => root.render(
-    <MajView {...props} playRecordId={playRecordId} chartText={'&first=1.012\n&inote_1=(120){4}1,'}
-      replayFrameRate={60} replayInputTimestampJudge={flag} onReplayResult={result} />,
+  const show = (rate: number) => act(async () => root.render(
+    <MajView {...props} replayUrl="/session" chartText={'&first=1.012\n&inote_1=(120){4}1,'}
+      autoplayFrameRate={rate} onReplayResult={result} />,
   ));
-  await show();
-  await show(false);
-  await show(true);
-  expect(result.mock.calls.map(([r]) => [r.inputTimestampJudge, r.dxScore])).toEqual([[true, 2], [false, 1], [true, 2]]);
+  await show(60);
+  await show(120);
+  await act(async () => resolve(Response.json(data)));
+  expect(result).toHaveBeenCalledOnce();
+  expect(result).toHaveBeenCalledWith(expect.objectContaining({ inputTimestampJudge: enabled, dxScore: enabled ? 3 : 1 }));
   expect(request).toHaveBeenCalledOnce();
 });
-
-it.each([[60, true], [120, false]] as const)(
-  'recovers pending replay timing after an invalid edit (initial %i Hz, timestamps %s)',
-  async (fps, timestamps) => {
-    const data = [{ version: 1, inputId: 128, state: 1, timestampMs: 1025 }];
-    const valid = '&first=1.014\n&inote_1=(120){4}1,';
-    const result = vi.fn();
-    const onTextError = vi.fn();
-    const show = (chartText: string, rate: number, flag: boolean) => act(async () => root.render(
-      <MajView {...props} chartText={chartText} replay={data} replayFrameRate={rate}
-        replayInputTimestampJudge={flag} onReplayResult={result} onTextError={onTextError} />,
-    ));
-    await show(valid, fps, timestamps);
-    expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 3 }));
-    await show('&inote_1=', 60, false);
-    expect(onTextError).toHaveBeenLastCalledWith(expect.any(String));
-    expect(result).toHaveBeenCalledOnce();
-    await show(valid, 60, false);
-    expect(onTextError).toHaveBeenLastCalledWith(null);
-    expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
-      inputTimestampJudge: false, frameRate: 60, dxScore: 2,
-    }));
-    expect(create).toHaveBeenCalledOnce();
-  },
-);

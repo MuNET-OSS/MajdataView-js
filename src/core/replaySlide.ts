@@ -246,9 +246,128 @@ function slideSensors(queues: Queue[], inputs: ReplayInputs, open: number) {
   return { held, sample };
 }
 
+// Physical sensor state is observed on the processing frame. A click that
+// was already released at the end of that update cannot move a slide.
+function recordedSensors(queues: Queue[], inputs: ReplayInputs, first: number) {
+  const zones = new Set<number>();
+  for (const queue of queues) {
+    for (const area of queue.areas) for (const id of area.sensors) zones.add(id);
+  }
+  const held = new Uint8Array(33);
+  function reader(id: number) {
+    const events = inputs.byInput[id];
+    let index = lowerBound(events, first, (event: ReplayEvent) => event.frameIndex!);
+    return (frame: number) => {
+      while (index < events.length && events[index].frameIndex! <= frame) index++;
+      return index ? events[index - 1].state : 0;
+    };
+  }
+  const readers = Array.from(zones, (id) => {
+    const sensor = reader(id);
+    const button = id < 8 && inputs.settings!.button_ring_for_touch ? reader(128 + id) : null;
+    return { id, sensor, button };
+  });
+  return (frame: number) => {
+    for (const { id, sensor, button } of readers) held[id] = sensor(frame) | (button?.(frame) ?? 0);
+    return held;
+  };
+}
+
+const classicBands = [4, 8, 12, 16, 20, 24].map(frameWindow);
+
+function recordedSlideGrade(note: SlideNote, timing: GameTiming, inputs: ReplayInputs, time: number) {
+  const settings = inputs.settings!;
+  const classic = settings.judge_mode === 'classic';
+  const target = f32(timing.target + settings.judge_offset_sec);
+  const diff = gameMilliseconds(f32(time - settings.touch_panel_offset_sec) - target);
+  const error = Math.abs(diff);
+  const third = f32(perfect + Math.min(gameMilliseconds(timing.wait) / 4, maxExtra));
+  const bands = classic ? classicBands
+    : [f32(third * f32(0.333333)), f32(third * f32(0.666666)), third, great1, great2, great3];
+  let rank = 0;
+  while (rank < bands.length && error > bands[rank]) rank++;
+  let grade = 7 + (diff < 0 ? rank : -rank);
+  if (note.mine) grade = grade >= 7 ? 14 : 0;
+  else if (!settings.subdivide_slide_judge_grade && rank <= 2) grade = 7;
+  const early = f32((note.slidePath.wifi ? 0 : timing.start) - time);
+  const wait = early > 0 ? f32(early / 2) : !classic && diff >= good ? f32(0.05) : timing.wait;
+  return { grade, wait };
+}
+
+function recordedSlide(note: SlideNote, inputs: ReplayInputs): ReplayJudgement {
+  const frames = inputs.frames!, settings = inputs.settings!, clock = inputs.clock!;
+  const { bars, queues: table, wifi } = note.slidePath;
+  const queues = table.map((areas) => ({
+    areas: settings.slide_skipping ? areas : areas.map((a) => ({ ...a, skippable: false })),
+    index: 0, seen: new Set<number>(),
+  }));
+  const timing = gameTiming(note);
+  const target = f32(timing.target + settings.judge_offset_sec);
+  const cutoff = f32(f32(timing.arrival + f32(good / 1000)) + Math.min(settings.judge_offset_sec, 0));
+  const first = clock.frameAtOrAfter(firstSample(note.time - 0.05, clock,
+    (time) => f32(time - gameNoteTime(note)) >= f32(-0.05)));
+  const sample = recordedSensors(queues, inputs, first);
+  const slideProgress: { time: number; hidden: number }[] = [];
+  function hide(time: number, count: number) {
+    const hidden = Math.min(count, bars.length);
+    const previous = slideProgress.at(-1);
+    if (hidden <= (previous?.hidden ?? 0)) return;
+    if (previous?.time === time) previous.hidden = hidden;
+    else slideProgress.push({ time, hidden });
+  }
+  let slideStart: number | undefined;
+  let pending: { grade: number; wait: number } | undefined;
+  const steps = note.mine ? autoplaySteps(note, timing, clock) : [];
+  let step = 0;
+  for (let i = first; i < frames.length; i++) {
+    const { time, delta } = frames[i];
+    // SlideCheck runs before this frame's SensorCheck. End happens one
+    // update after the countdown first becomes nonpositive.
+    if (pending) {
+      if (pending.wait <= 0) return { time, frameIndex: i, grade: pending.grade, slideStart, slideProgress };
+      pending.wait = f32(pending.wait - delta);
+      continue;
+    }
+    if (queues.every((queue) => !remaining(queue))) {
+      hide(time, bars.length);
+      pending = recordedSlideGrade(note, timing, inputs, time);
+      continue;
+    }
+    if (time > cutoff) {
+      const grade = queues.some((queue) => remaining(queue) > 1) ? 0 : 1;
+      return { time, frameIndex: i, grade, slideStart, slideProgress };
+    }
+    const held = sample(i);
+    let progress: number | undefined;
+    for (const queue of queues) progress = advance(queue, held, true) ?? progress;
+    if (progress !== undefined) {
+      if (!note.mine) slideStart ??= time;
+      const classicEnd = settings.judge_mode === 'classic' && queues.every((q) => remaining(q) <= 1);
+      hide(time, wifi ? classicEnd ? 8 : wifiProgress(queues) : progress);
+    }
+    if (note.mine && time >= target) {
+      hide(time, bars.length);
+      pending = { grade: 7, wait: timing.wait };
+      continue;
+    }
+    while (step < steps.length && steps[step].time <= time) {
+      const event = steps[step++];
+      if (wifi) hide(time, event.hidden);
+      for (const q of queues) {
+        if (q.index >= event.index) continue;
+        if (!wifi) hide(time, q.areas[q.index].finish);
+        q.index = Math.min(q.areas.length, event.index);
+        q.seen.clear();
+      }
+    }
+  }
+  throw Error('回放结束时仍有未结算的滑轨');
+}
+
 /** Replay a slide once on the media clock. A slide observes held sensors,
  * including touches that hit other notes, without consuming their press edges. */
 export function judgeSlide(note: SlideNote, inputs: ReplayInputs): ReplayJudgement {
+  if (inputs.frames) return recordedSlide(note, inputs);
   const { clock } = inputs;
   const { bars, queues: table, slideConst, wifi } = note.slidePath;
   const queues = table.map((areas) => ({ areas, index: 0, seen: new Set<number>() }));

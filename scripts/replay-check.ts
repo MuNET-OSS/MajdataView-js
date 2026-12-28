@@ -1,12 +1,12 @@
 // Reuses the player pipeline without loading Pixi, audio, PV or player profiles.
 import {
-  decodeReplay, indexReplay, isIndividualPlay, loadReplay, lookupReplay, replaySampling,
-  type OnlinePlayRecord, type ReplayEvent, type ReplayJudgement,
+  decodeReplay, isIndividualPlay, loadReplay, lookupReplay, replaySampling,
+  type OnlinePlayRecord, type ReplayInputs, type ReplayJudgement,
 } from '../src/core/replay';
 import { createHash } from 'node:crypto';
 import { replayBreakdown, scoreCategories as categories } from '../src/core/replayScore';
-import { withReplay } from '../src/core/replayChart';
-import { compileChart, readMaidata } from '../src/core/simai.js';
+import { compileReplay } from '../src/core/replayChart';
+import { readMaidata } from '../src/core/simai.js';
 import { scoreAt, scoreTimeline } from '../src/core/timeline.js';
 
 export { decodeReplay };
@@ -25,7 +25,7 @@ interface Score {
   detail?: Partial<Record<typeof categories[number], Record<string, number>>> | null;
   judge_style?: number | null;
 }
-type Step = Pick<ReplayJudgement, 'grade' | 'time' | 'headGrade' | 'slideProgress'> & {
+type Step = Pick<ReplayJudgement, 'frameIndex' | 'grade' | 'time' | 'headGrade' | 'slideProgress'> & {
   kind: string;
   combo: number;
   dxScore: number;
@@ -47,7 +47,7 @@ export function compareTrace(actual: Trace, expected: Trace) {
     for (const key of ['grade', 'headGrade', 'combo', 'dxScore'] as const) {
       if (a[key] !== b[key]) mismatch(key);
     }
-    if (!near(a.time, b.time)) mismatch('time');
+    if (!near(a.time, b.time) || (b.frameIndex !== undefined && a.frameIndex !== b.frameIndex)) mismatch('time');
     const left = a.slideProgress ?? [], right = b.slideProgress ?? [];
     if (left.length !== right.length || left.some((e, j) =>
       e.hidden !== right[j].hidden || !near(e.time, right[j].time))) mismatch('slideProgress');
@@ -58,14 +58,11 @@ export function compareTrace(actual: Trace, expected: Trace) {
 /** No score, metadata, or network access. The chart selects the note times and
  * the input stream supplies every press, release and observed frame. */
 export function replayFromInputs(
-  level: number, text: string, events: readonly ReplayEvent[],
-  frameRate?: number, inputTimestampJudge = true,
+  level: number, text: string, inputs: ReplayInputs,
 ) {
   if (!Number.isInteger(level) || level < 0 || level > 6) throw Error('难度索引应为 0 到 6 的整数');
   const fields = readMaidata(text) as Record<string, string>;
-  const original = compileChart(fields, level);
-  const inputs = indexReplay(events, frameRate, inputTimestampJudge);
-  const { notes } = withReplay(original, inputs);
+  const { notes, warnings } = compileReplay(fields, level, inputs);
   const timeline = scoreTimeline(notes);
   const final = scoreAt(timeline, timeline.length);
   // MajSimai's level identity excludes line comments and whitespace.
@@ -76,25 +73,24 @@ export function replayFromInputs(
   let slides = 0, arrowChanges = 0;
   for (const { index, time, score: { combo, dxScore } } of timeline) {
     const { kind, judgement } = notes[index];
-    const { grade, headGrade, slideProgress } = judgement;
-    trace.notes[index] = { kind, time, grade, headGrade, slideProgress, combo, dxScore };
+    const { grade, frameIndex, headGrade, slideProgress } = judgement;
+    trace.notes[index] = { kind, time, frameIndex, grade, headGrade, slideProgress, combo, dxScore };
     if (kind === 'slide') slides++;
     arrowChanges += slideProgress?.length ?? 0;
   }
   const computed = { dxScore: final.dxScore, comboState: final.comboState, dx: final.deluxe, classic: final.classic };
   const report = {
     ...replaySampling(inputs), notes: notes.length, slides, arrowChanges, grades, byType,
-    warnings: original.warnings.length, lastCombo: final.combo, maxCombo: final.maxCombo, computed,
+    warnings: warnings.length, lastCombo: final.combo, maxCombo: final.maxCombo, computed,
   };
   return { trace, counts, report };
 }
 
 /** Compare only after the entire input-only run, including its score, has finished. */
 export function checkPlay(
-  score: Score, level: number, text: string, events: ReplayEvent[],
-  frameRate?: number, inputTimestampJudge = true,
+  score: Score, level: number, text: string, inputs: ReplayInputs,
 ) {
-  const { trace, counts, report } = replayFromInputs(level, text, events, frameRate, inputTimestampJudge);
+  const { trace, counts, report } = replayFromInputs(level, text, inputs);
   if (!isIndividualPlay(score) || !score.levelHash ||
     !Number.isSafeInteger(score.dxScore) || !Number.isInteger(score.comboState) ||
     !Number.isFinite(score.acc?.dx) || !Number.isFinite(score.acc?.classic)) throw Error('缺少单次游玩的完整成绩');
@@ -119,16 +115,16 @@ export function checkPlay(
 /** Use a saved /record response when the score and chart APIs are available separately. */
 export async function checkOnlinePlay(
   id: string, apiBase: string,
-  frameRate?: number, recording?: OnlinePlayRecord, inputTimestampJudge = true,
+  recording?: OnlinePlayRecord,
 ) {
   if (!/^https?:\/\//i.test(apiBase)) throw Error('命令行需要完整的 HTTP 或 HTTPS API 地址');
   if (recording !== undefined && (typeof recording?.play_record_id !== 'string'
     || recording.play_record_id.toLowerCase() !== id.toLowerCase())) throw Error('游玩 ID 不一致');
   const signal = AbortSignal.timeout(60_000);
   const { base, level, score, resources } = await lookupReplay(id, apiBase, signal);
-  const events = recording ? decodeReplay(recording) : await loadReplay({ playRecordId: id, apiBase: base }, signal);
+  const inputs = recording ? decodeReplay(recording) : await loadReplay({ playRecordId: id, apiBase: base }, signal);
   if (!resources?.maidata?.url) throw Error('缺少回放谱面');
   const response = await fetch(new URL(resources.maidata.url, base + '/'), { signal });
   if (!response.ok) throw Error('谱面文本读取失败 (' + response.status + ')');
-  return checkPlay(score, level, await response.text(), events, frameRate, inputTimestampJudge);
+  return checkPlay(score, level, await response.text(), inputs);
 }

@@ -1,27 +1,16 @@
-import { createReplayClock, detectReplayClock, type ReplayClock } from './replayClock';
+import { createReplayClock, recordedClock, type ReplayClock } from './replayClock';
+import { readPlayback, type PlaybackFrame, type PlaybackSettings, type ReplayData } from './playbackRecord';
 
-// MajdataPlay IORecorder v1 uses physical zones (with C merged), on the music clock.
-// Different mmfcapi builds use milliseconds or TimeSpan ticks. Only the field name selects the unit.
-type InputFields = { version: number; inputId: number; state: number };
-export type GameIORecord = InputFields & (
-  | { timestampMs: number; timestampTicks?: never }
-  | { timestampTicks: number; timestampMs?: never }
-);
-export interface OnlinePlayRecord {
-  play_record_id: string;
-  records: readonly GameIORecord[];
-}
-
-export type ReplayData =
-  | readonly GameIORecord[]
-  | { play_record_id?: string; records: readonly GameIORecord[] | null }
-  | ArrayBuffer
-  | Uint8Array;
+export type { OnlinePlayRecord, PlaybackFrame, PlaybackInput, PlaybackRandomMap, PlaybackRecord, PlaybackSettings, ReplayData } from './playbackRecord';
 
 export interface ReplayEvent {
   /** State publication or event time, in music seconds. */
   time: number;
-  /** Physical time only for synchronized frame traces. Never decoded from a v1 extension. */
+  /** Processing order can distinguish frames with identical music times. */
+  frameIndex?: number;
+  /** Held without a new click, for instance a contact at the start of recording. */
+  heldOnly?: boolean;
+  /** Mapped music time, independent of the frame that published this click. */
   pressTime?: number;
   inputId: number;
   state: 0 | 1;
@@ -36,7 +25,9 @@ export interface ReplayInputs {
   events: ReplayEvent[];
   byInput: ReplayEvent[][];
   presses: ReplayPress[][];
-  /** Optional fixed-rate override. Otherwise only use a frame clock for frame-aligned IO. */
+  frames?: readonly PlaybackFrame[];
+  settings?: PlaybackSettings;
+  /** A synthetic grid is used only by in-memory test traces. */
   frameRate?: number;
   clock?: ReplayClock;
   /** Use recorded presses by default. Set false to judge on the receiving frame. */
@@ -44,18 +35,13 @@ export interface ReplayInputs {
 }
 
 export interface ReplaySampling {
-  /** Number of state changes actually used for judgement. */
   inputs: number;
-  /** Explicit fixed grid, if selected. */
-  frameRate: number | null;
-  /** Estimated idle-frame cadence, only when the original event times were preserved. */
-  observedRate: number | null;
-  /** Simulated InputTimestampJudge setting. IORecorder v1 does not include the original setting. */
+  frames: number;
   inputTimestampJudge: boolean;
 }
 
-export function replaySampling({ events, frameRate, clock, inputTimestampJudge = true }: ReplayInputs): ReplaySampling {
-  return { inputs: events.length, frameRate: frameRate ?? null, observedRate: clock?.anchored ? clock.fps : null, inputTimestampJudge };
+export function replaySampling({ events, frames, inputTimestampJudge = true }: ReplayInputs): ReplaySampling {
+  return { inputs: events.length, frames: frames?.length ?? 0, inputTimestampJudge };
 }
 
 export interface ReplayJudgement {
@@ -65,6 +51,8 @@ export interface ReplayJudgement {
   grade: number;
   /** Order of ReportResult inside the sampled note pool, for simultaneous hits. */
   order?: number;
+  frameIndex?: number;
+  headFrameIndex?: number;
   headTime?: number;
   headGrade?: number;
   held?: ReplayPress[];
@@ -81,6 +69,8 @@ export interface ReplayJudgement {
 // A fractional &first can change which side of a Single boundary the sum
 // lands on. The compiler supplies an override only where they differ.
 export const gameNoteTime = (n: { time: number; gameTime?: number }) => n.gameTime ?? Math.fround(n.time);
+export const gameJudgeTime = (n: { time: number; gameTime?: number }, inputs: ReplayInputs) =>
+  Math.fround(gameNoteTime(n) + (inputs.settings?.judge_offset_sec ?? 0));
 export const gameSlideStart = (n: { travel: number; gameTravel?: number }) => n.gameTravel ?? Math.fround(n.travel);
 export const gameMilliseconds = (seconds: number) => Math.fround(Math.fround(seconds) * 1000);
 const frameMs = gameMilliseconds(1 / 60);
@@ -96,6 +86,15 @@ export function frameAtOrAfter(time: number, fps: number): number {
 
 /** First sampled time satisfying a monotone Game comparison on the single-precision clock. */
 export function firstSample(near: number, clock: number | ReplayClock, reached: (seconds: number) => boolean): number {
+  if (typeof clock !== 'number' && clock.frames) {
+    let lo = 0, hi = clock.frames.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (reached(clock.frames[mid].time)) hi = mid;
+      else lo = mid + 1;
+    }
+    return clock.timeAt(lo);
+  }
   const frame = typeof clock === 'number' ? frameAtOrAfter(near, clock) : clock.frameAtOrAfter(near);
   const timeAt = typeof clock === 'number' ? (index: number) => index / clock : clock.timeAt;
   // Float rounding or a strict inequality can move the transition to either
@@ -115,80 +114,56 @@ export function firstSample(near: number, clock: number | ReplayClock, reached: 
   return timeAt(hi);
 }
 
-const RECORD_SIZE = 6;
-const MAX_RECORDS = Math.floor(1024 * 1024 / RECORD_SIZE);
 const sensorBase: Record<string, number> = { A: 0, B: 8, C: 16, D: 17, E: 25 };
 
 export function sensorId(area: string, lane: number): number {
   return area === 'C' ? 16 : sensorBase[area] + lane - 1;
 }
 
-function checkCount(count: number) {
-  if (count === 0) throw Error('没有可播放的输入记录');
-  if (count > MAX_RECORDS) throw Error('回放超过记录数上限');
-}
-
-function decodeRecord(record: GameIORecord, index: number): ReplayEvent {
-  const invalid = () => Error(`第 ${index + 1} 条回放记录格式错误`);
-  if (!record || typeof record !== 'object') throw invalid();
-  const { version, inputId, state, timestampMs, timestampTicks } = record;
-  if (!Number.isInteger(version) || !Number.isInteger(inputId) || inputId < 0 || inputId > 255
-    || (state !== 0 && state !== 1) || (timestampMs === undefined) === (timestampTicks === undefined)) {
-    throw invalid();
-  }
-  if (version !== 1) throw Error(`不支持回放版本 ${version}`);
-  const timestamp = timestampMs ?? timestampTicks;
-  // The JSON from a legacy 11-byte document retains its signed Int64 tick count.
-  if (!Number.isSafeInteger(timestamp)
-    || (timestampMs !== undefined && (timestamp < -2147483648 || timestamp > 2147483647))) throw invalid();
-  return { inputId, state, time: timestamp / (timestampMs === undefined ? 10_000_000 : 1000) };
-}
-
-/** Decode mmfcapi score records or the packed six-byte format. Raw binary defaults to milliseconds. */
-export function decodeReplay(data: ReplayData, unit: 'ms' | 'ticks' = 'ms'): ReplayEvent[] {
-  if (data instanceof ArrayBuffer || data instanceof Uint8Array) {
-    const view = data instanceof ArrayBuffer
-      ? new DataView(data)
-      : new DataView(data.buffer, data.byteOffset, data.byteLength);
-    if (view.byteLength % RECORD_SIZE !== 0) throw Error('回放数据长度错误');
-    const count = view.byteLength / RECORD_SIZE;
-    checkCount(count);
-    return Array.from({ length: count }, (_, index) => {
-      const offset = index * RECORD_SIZE;
-      const flags = view.getUint8(offset);
-      const timestamp = view.getInt32(offset + 2, true);
-      return decodeRecord({
-        version: flags & 0x7f,
-        inputId: view.getUint8(offset + 1),
-        state: flags >> 7,
-        ...(unit === 'ms' ? { timestampMs: timestamp } : { timestampTicks: timestamp }),
-      }, index);
-    });
-  }
-  const records = data && typeof data === 'object' && 'records' in data ? data.records : data;
-  if (records === null) throw Error('没有可播放的输入记录');
-  if (!Array.isArray(records)) throw Error('回放缺少 records 数组');
-  checkCount(records.length);
-  return Array.from(records, decodeRecord);
-}
-
-/** Build once per play. Preserve release / re-press order at the same timestamp. */
-export function indexReplay(source: readonly ReplayEvent[], frameRate?: number, inputTimestampJudge = true): ReplayInputs {
-  const events: ReplayEvent[] = [];
+function inputIndex(events: ReplayEvent[]) {
   const byInput = Array.from({ length: 256 }, (): ReplayEvent[] => []);
   const presses = Array.from({ length: 256 }, (): ReplayPress[] => []);
-  for (const event of [...source].sort((a, b) => a.time - b.time)) {
+  for (const event of events) {
     const { inputId, state, time } = event;
     const changes = byInput[inputId];
-    if ((changes.at(-1)?.state ?? 0) === state) continue;
-    events.push(event);
+    const held = changes.at(-1)?.state ?? 0;
     changes.push(event);
+    if (held === state) continue;
     const spans = presses[inputId];
     if (state) spans.push({ start: time, end: Infinity });
     else spans[spans.length - 1].end = time;
   }
-  const clock = frameRate === undefined ? detectReplayClock(events) : createReplayClock([], frameRate);
-  return { events, byInput, presses, frameRate, clock, inputTimestampJudge };
+  return { events, byInput, presses };
+}
+
+/** Restore the recorded frame stream. A repeated click must survive even if
+ * it leaves the held state unchanged. Never sort events by physical time. */
+export function decodeReplay(data: ReplayData): ReplayInputs {
+  const { frames, records, settings } = readPlayback(data);
+  const events = records.map(({ frame_index, input_id, state, press_time }): ReplayEvent => ({
+    frameIndex: frame_index,
+    time: frames[frame_index].time,
+    inputId: input_id,
+    state: state === 0 ? 0 : 1,
+    heldOnly: state === 2,
+    pressTime: press_time ?? undefined,
+  }));
+  return {
+    ...inputIndex(events), frames, settings, clock: recordedClock(frames),
+    inputTimestampJudge: settings.input_timestamp_judge,
+  };
+}
+
+/** Construct synthetic input for local frame simulations. Wire recordings use decodeReplay. */
+export function indexReplay(source: readonly ReplayEvent[], frameRate?: number, inputTimestampJudge = true): ReplayInputs {
+  const last = new Uint8Array(256);
+  const events = [...source].sort((a, b) => a.time - b.time).filter(({ inputId, state }) => {
+    if (last[inputId] === state) return false;
+    last[inputId] = state;
+    return true;
+  });
+  const clock = frameRate === undefined ? undefined : createReplayClock([], frameRate);
+  return { ...inputIndex(events), frameRate, clock, inputTimestampJudge };
 }
 
 export class ReplayRequestError extends Error {
@@ -255,7 +230,7 @@ export async function lookupReplay(playRecordId: string, apiBase?: string, signa
 }
 
 /** GET /api/maiscore/{scoreId}/record expects one play, never an aggregate best score. */
-export async function loadReplay(source: string | ReplayRequest, signal?: AbortSignal): Promise<ReplayEvent[]> {
+export async function loadReplay(source: string | ReplayRequest, signal?: AbortSignal): Promise<ReplayInputs> {
   let url: string;
   if (typeof source === 'string') url = source;
   else {
@@ -264,13 +239,11 @@ export async function loadReplay(source: string | ReplayRequest, signal?: AbortS
   }
   const response = await fetch(url, { signal });
   if (!response.ok) throw new ReplayRequestError(response.status);
-  const type = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-  const data = type === 'application/octet-stream' ? await response.arrayBuffer() : await readReplayJson(response);
+  const data = await readReplayJson(response);
   signal?.throwIfAborted();
   if (typeof source !== 'string' && (typeof data?.play_record_id !== 'string'
     || data.play_record_id.toLowerCase() !== source.playRecordId.toLowerCase())) {
     throw Error('回放与请求的游玩 ID 不一致');
   }
-  // X-Record-Size describes storage (6 or 11 bytes), not the JSON time unit.
   return decodeReplay(data);
 }

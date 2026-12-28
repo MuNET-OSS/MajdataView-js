@@ -26,7 +26,7 @@ import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, ARROW_SEEK_SEC, ARROW_STEP_SEC, BRIG
 import { createPerf, perfForced } from './core/perf.js';
 import { loadChartText } from './core/chartCache';
 import { VideoSync } from './core/videoSync';
-import { decodeReplay, indexReplay, loadReplay, replaySampling, type ReplayData, type ReplayInputs, type ReplaySampling } from './core/replay';
+import { decodeReplay, loadReplay, replaySampling, type ReplayData, type ReplayInputs, type ReplaySampling } from './core/replay';
 import { withAutoplay, withReplay } from './core/replayChart';
 import { replayBreakdown, type ReplayBreakdown } from './core/replayScore';
 import { clamp } from './core/geometry.js';
@@ -102,10 +102,10 @@ function formatClock(seconds: number) {
 const EMPTY_CHART: Chart = { notes: [], warnings: [], firstBpm: 120, last: 0, commaTimings: [] };
 
 /** 允许空难度时，难度字段为空就直接用空谱面，不当成错误 */
-function compileForView(text: string, level: number, allowEmpty: boolean): Chart {
+function compileForView(text: string, level: number, allowEmpty: boolean, inputs?: ReplayInputs): Chart {
   const fields = readMaidata(text) as Record<string, string>;
   if (allowEmpty && !(fields[`inote_${level + 1}`] ?? '').trim()) return EMPTY_CHART;
-  const chart = compileChart(fields, level);
+  const chart = compileChart(fields, level, inputs?.settings);
   // The lenient parser can temporarily produce Infinity while the user is
   // entering a BPM or a duration. Reject it before either sampler takes over.
   for (const n of chart.notes) {
@@ -147,20 +147,16 @@ export interface MajViewProps {
    * 之后的每次变化只重编译并热换谱面，不重载音频、不跳播放位置。
    */
   chartText?: string;
-  /** mmfcapi 的输入记录或 6 字节格式的二进制数据。传入后优先于 replayUrl。 */
+  /** 包含 playback_record 的原局帧和输入。传入后优先于 replayUrl。 */
   replay?: ReplayData | null;
   /** 单次游玩的 ObjectId。未提供 replay 或 replayUrl 时从 mmfcapi 加载。 */
   playRecordId?: string | null;
   /** mmfcapi 的接口根路径，默认 /api。MajdataNet 反代可传 /api3/api。 */
   replayApiBase?: string;
-  /** 宿主提供的回放地址，返回 JSON 或 application/octet-stream。 */
+  /** 宿主提供的回放地址，返回与单次游玩接口相同的 JSON。 */
   replayUrl?: string;
   /** 重新计算结束后返回整局成绩，与当前播放位置无关。 */
   onReplayResult?: (result: ReplayResult) => void;
-  /** 按指定的 Game 更新频率（Hz）重算回放。省略时自动识别录制帧。 */
-  replayFrameRate?: number;
-  /** 对应 Game 的 InputTimestampJudge。默认用记录的按下时刻，关闭时用接收该输入的模拟帧。 */
-  replayInputTimestampJudge?: boolean;
   /** 自动预览按 Game 更新帧结算，默认 60 Hz。传入回放时忽略此项。 */
   autoplayFrameRate?: number;
   /** 回放不存在或下载、解析失败时触发。不会自动切换为全 Perfect 预览。 */
@@ -250,7 +246,7 @@ export default function MajView(props: MajViewProps) {
 
 function Player({
   chartUrl, chartText, trackUrl, videoUrl, title, artist, level, cover, onCoverError,
-  replay, replayUrl, playRecordId, replayApiBase, replayFrameRate, replayInputTimestampJudge = true,
+  replay, replayUrl, playRecordId, replayApiBase,
   autoplayFrameRate = 60, onReplayError, onReplayResult,
   skinBase, settingsKey, mediaSession = true, active = true, jump, onMarkRange, onTime,
   settingsOpen: settingsOpenProp, onSettingsOpenChange, controlsHost, settingsHost, seekTo, command,
@@ -297,8 +293,6 @@ function Player({
   onReplayErrorRef.current = onReplayError;
   const onReplayResultRef = useRef(onReplayResult);
   onReplayResultRef.current = onReplayResult;
-  const samplingRef = useRef({ replayFrameRate, replayInputTimestampJudge });
-  samplingRef.current = { replayFrameRate, replayInputTimestampJudge };
   const autoplayFrameRateRef = useRef(autoplayFrameRate);
   autoplayFrameRateRef.current = autoplayFrameRate;
   const playRequest = useMemo(() => playRecordId == null ? null
@@ -708,13 +702,20 @@ function Player({
         const text = chartTextRef.current ?? (chartUrl ? await loadChartText(chartUrl, signal) : '');
         if (signal.aborted) return;
         mark('majview:chart-response');
-        let compiled = compileForView(text, level, allowEmptyChart);
+        let inputs: ReplayInputs | undefined;
         if (replay != null || replayRequest != null) {
           try {
-            const events = replay != null ? decodeReplay(replay) : await loadReplay(replayRequest!, signal);
+            inputs = replay != null ? decodeReplay(replay) : await loadReplay(replayRequest!, signal);
             if (signal.aborted) return;
-            const sampling = samplingRef.current;
-            compiled = withReplay(compiled, indexReplay(events, sampling.replayFrameRate, sampling.replayInputTimestampJudge));
+          } catch (cause) {
+            if (!signal.aborted) failReplay(cause);
+            return;
+          }
+        }
+        let compiled = compileForView(chartTextRef.current ?? text, level, allowEmptyChart, inputs);
+        if (inputs) {
+          try {
+            compiled = withReplay(compiled, inputs);
           } catch (cause) {
             if (!signal.aborted) failReplay(cause);
             return;
@@ -745,20 +746,13 @@ function Player({
    * 编辑器里每敲一下都要更新画面：只重编译并热换谱面。
    * 不重载音频、不回到开头、不动播放位置；编译失败（半句话）就保留上一版。
    */
-  const hotChartRef = useRef({ chartText, replayFrameRate, replayInputTimestampJudge, autoplayFrameRate });
+  const hotChartRef = useRef({ chartText, autoplayFrameRate });
   useEffect(() => {
     const textChanged = chartText !== undefined && hotChartRef.current.chartText !== chartText;
-    const samplingChanged = !Object.is(hotChartRef.current.replayFrameRate, replayFrameRate)
-      || hotChartRef.current.replayInputTimestampJudge !== replayInputTimestampJudge;
     const autoChanged = !Object.is(hotChartRef.current.autoplayFrameRate, autoplayFrameRate);
-    hotChartRef.current = { chartText, replayFrameRate, replayInputTimestampJudge, autoplayFrameRate };
+    hotChartRef.current = { chartText, autoplayFrameRate };
     const current = chartRef.current;
-    if (!textChanged && !current) {
-      // A pending download uses the latest rate. Retry a failed initial rate.
-      if (samplingChanged && error.replay) setReloadKey((value) => value + 1);
-      return;
-    }
-    if (!textChanged && !(current?.replay ? samplingChanged : autoChanged)) return;
+    if (!textChanged && (!current || current.replay || !autoChanged)) return;
     /**
      * 还没有成功编译过一版（第一版就编译失败，比如编辑器里刚敲了半句话）：
      * 这里必须能把状态救回来，否则 chartRef 一直是 null，
@@ -778,30 +772,14 @@ function Player({
     if (!current) return;
     let compiled = current;
     try {
-      if (textChanged) compiled = compileForView(chartText, level, allowEmptyChart);
-      if (!current.replay) compiled = withAutoplay(compiled, autoplayFrameRate);
+      if (textChanged) compiled = compileForView(chartText, level, allowEmptyChart, current.replay);
+      compiled = current.replay ? withReplay(compiled, current.replay) : withAutoplay(compiled, autoplayFrameRate);
       if (textChanged) setTextError(null);
     } catch (err) {
       // 只有谱面和自动判定都准备好后，才替换编辑器中正在播放的版本。
       logger.current.error?.('majview', '谱面编译失败，保留上一版', err, { length: chartText?.length, level });
       setTextError((err as Error).message);
       return;
-    }
-    if (current.replay) {
-      // Resample the same physical IO at the current media time, without a second download.
-      try {
-        // A failed edit can leave the active chart one or more prop changes behind.
-        const active = current.replay;
-        const needsResample = !Object.is(active.frameRate, replayFrameRate)
-          || (active.inputTimestampJudge ?? true) !== replayInputTimestampJudge;
-        const inputs = needsResample
-          ? indexReplay(active.events, replayFrameRate, replayInputTimestampJudge)
-          : active;
-        compiled = withReplay(compiled, inputs);
-      } catch (cause) {
-        failReplay(cause);
-        return;
-      }
     }
     chartRef.current = compiled;
     const transport = transportRef.current;
@@ -825,7 +803,7 @@ function Player({
       syncVideo(true);
       frame();
     }
-  }, [chartText, level, allowEmptyChart, replayFrameRate, replayInputTimestampJudge, autoplayFrameRate, error.replay, failReplay, playing, syncVideo, frame]);
+  }, [chartText, level, allowEmptyChart, autoplayFrameRate, playing, syncVideo, frame]);
 
   // 连击跳转按结算顺序定位。回放断连时也能跳到第 n 个音符。
   const scores = useMemo(() => chart ? scoreTimeline(chart.notes) as { time: number }[] : [], [chart]);

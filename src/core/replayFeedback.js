@@ -24,9 +24,9 @@ export function replayFeedback(replay, notes) {
     if (grade > 0 && grade < 14) lanes[n.lane - 1].hits.push(time);
   }
   for (const lane of lanes) lane.hits.sort((a, b) => a - b);
-  for (const { state, inputId, time } of replay.events) {
+  for (const { state, heldOnly, inputId, time } of replay.events) {
     const index = inputId < 128 ? inputId : inputId - 128;
-    if (state && index < 8) lanes[index].presses.push(time);
+    if (state && !heldOnly && index < 8) lanes[index].presses.push(time);
   }
   const markers = zones.filter(({ id }) => replay.presses[id].length)
     .map(({ id, point, tint }) => ({ point, tint, presses: replay.presses[id] }));

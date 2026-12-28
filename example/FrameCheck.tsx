@@ -1,18 +1,14 @@
 import { useRef, useState } from 'react';
-import MajView, { type GameIORecord } from '../src';
+import MajView, { type ReplayData } from '../src';
+import { recordContacts } from './replay';
 import { defaultCover } from '../src/skin';
 
 const skin = import.meta.env.BASE_URL;
-const samples: { title: string; notes: string; at: number; replay?: GameIORecord[] }[] = [
+const samples: { title: string; notes: string; at: number; replay?: ReplayData }[] = [
   { title: 'Touch · 同区重叠', notes: '{16}B2h[2:1]/C/E5b,B2/C1,B2b/C1,B2/C1,E4h[2:1]/A2f/B3,,5,,C1f,', at: 0.875 },
-  { title: 'TouchHold · 松开与回按', notes: '{4}Chf[2:1]/E6hb[2:1],', at: 1.425, replay: [
-    { version: 1, inputId: 16, state: 1, timestampMs: 1000 },
-    { version: 1, inputId: 30, state: 1, timestampMs: 1000 },
-    { version: 1, inputId: 16, state: 0, timestampMs: 1350 },
-    { version: 1, inputId: 16, state: 1, timestampMs: 1500 },
-    { version: 1, inputId: 16, state: 0, timestampMs: 2000 },
-    { version: 1, inputId: 30, state: 0, timestampMs: 2000 },
-  ] },
+  { title: 'TouchHold · 松开与回按', notes: '{4}Chf[2:1]/E6hb[2:1],', at: 1.425, replay: recordContacts([
+    [16, 1000, 1350], [30, 1000, 2000], [16, 1500, 2000],
+  ], 4) },
   { title: 'SlideCode · 外环换轨', notes: '{4}4P891K5[2:1]b,', at: 1.875 },
   { title: 'SlideCode · 多段折返', notes: '{4}3P9A4Q9A6P9K1[2:1],', at: 1.75 },
   { title: 'Slide · 短连接', notes: '{4}1-4q7[0.5##0.1],', at: 1.525 },
@@ -57,7 +53,7 @@ export default function FrameCheck() {
           }}>
           {samples.map((s, i) => <option key={s.title} value={i}>{s.title}</option>)}
         </select>
-        <select className={control} aria-label="Game 更新频率" value={fps}
+        <select className={control} aria-label="逐帧预览频率" value={fps}
           onChange={(event) => {
             const rate = Number(event.target.value);
             setFps(rate);
@@ -69,7 +65,7 @@ export default function FrameCheck() {
       <div className="h-[min(68svh,640px)]">
         <MajView key={index} title={item.title} level={0} cover={defaultCover(skin)} skinBase={skin}
           chartText={'&first=1\n&inote_1=(120)' + item.notes} trackUrl={skin + 'clock.mp3'}
-          autoplayFrameRate={fps} replay={item.replay} replayFrameRate={fps}
+          autoplayFrameRate={fps} replay={item.replay}
           settingsKey={false} mediaSession={false} seekTo={seekTo} onTime={report}
           onPlayingChange={setPlaying} showTimeline />
       </div>

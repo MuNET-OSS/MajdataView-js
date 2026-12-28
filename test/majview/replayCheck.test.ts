@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { chart, replay } from '../../example/replay';
 import { checkOnlinePlay, checkPlay, compareTrace, replayFromInputs } from '../../scripts/replay-check';
+import { recording, type Contact } from './recording';
 import { decodeReplay } from '../../src/core/replay';
 import reference120 from '../fixtures/replay/game-120.json';
 
@@ -16,21 +17,19 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('matches Game at 120 Hz and catches timing drift even when the final score matches', () => {
   // Frozen C# results for the synthetic example, indexed in chart order.
-  const sampled = checkPlay(score, 0, chart, decodeReplay(replay), 120);
+  const sampled = checkPlay(score, 0, chart, decodeReplay(replay));
   expect(sampled.report.scoreMatched).toBe(true);
   expect(compareTrace(sampled.trace, reference120).first).toBeNull();
-  const eventOnly = checkPlay(score, 0, chart, decodeReplay(replay));
-  expect(eventOnly.report.scoreMatched).toBe(true);
-  expect(compareTrace(eventOnly.trace, reference120).different).toMatchObject({
-    grade: 0, combo: 0, dxScore: 0, slideProgress: 2,
-  });
+  const altered = structuredClone(sampled.trace);
+  altered.notes[1].frameIndex!++;
+  expect(compareTrace(sampled.trace, altered).first).toBe(1);
 });
 
 it('compares a single play, loads only IO and chart text, and omits player information', async () => {
   const request = vi.fn()
     .mockResolvedValueOnce(Response.json({ ...score, playerId: 'private' }))
     .mockResolvedValueOnce(Response.json(info))
-    .mockResolvedValueOnce(Response.json({ play_record_id: id, records: replay }))
+    .mockResolvedValueOnce(Response.json({ play_record_id: id, ...replay }))
     .mockResolvedValueOnce(new Response(chart.replace('inote_1', 'inote_2')));
   vi.stubGlobal('fetch', request);
   const { report, trace } = await checkOnlinePlay(id, 'https://test.example/api');
@@ -71,8 +70,8 @@ it('checks the submitted score independently of any reference trace', () => {
 it('rejects an exported recording from a different play before reading any game files', async () => {
   const request = vi.fn();
   vi.stubGlobal('fetch', request);
-  await expect(checkOnlinePlay(id, 'https://test.example/api', 120,
-    { play_record_id: '23456789abcdef0123456789', records: replay })).rejects.toThrow('ID');
+  await expect(checkOnlinePlay(id, 'https://test.example/api',
+    { play_record_id: '23456789abcdef0123456789', ...replay })).rejects.toThrow('ID');
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -80,8 +79,8 @@ it('accepts an exported recording and fetches only its score, metadata and chart
   const request = vi.fn().mockResolvedValueOnce(Response.json(score)).mockResolvedValueOnce(Response.json(info))
     .mockResolvedValueOnce(new Response(chart.replace('inote_1', 'inote_2')));
   vi.stubGlobal('fetch', request);
-  const { report } = await checkOnlinePlay(id, 'https://test.example/api', 120, { play_record_id: id, records: replay });
-  expect(report).toMatchObject({ frameRate: 120, scoreMatched: true });
+  const { report } = await checkOnlinePlay(id, 'https://test.example/api', { play_record_id: id, ...replay });
+  expect(report).toMatchObject({ frames: replay.playback_record.frames.length, scoreMatched: true });
   expect(request).toHaveBeenCalledTimes(3);
   expect(request.mock.calls.some(([url]) => String(url).endsWith('/record'))).toBe(false);
 });
@@ -96,13 +95,13 @@ it('compares all fifteen Fast/Late grades separately and catches a one-ULP score
     slide: { ...empty, perfect: 2 }, hold: { ...empty, perfect: 2 }, touch: { ...empty, perfect: 1 },
   };
   const events = decodeReplay(replay);
-  const { report, trace } = checkPlay({ ...score, detail, judge_style: 0 }, 0, chart, events, 120);
+  const { report, trace } = checkPlay({ ...score, detail, judge_style: 0 }, 0, chart, events);
   expect(report.detailMatched).toBe(true);
   expect(report.byType.break).toMatchObject({ critical: 1, good: 1, dxScore: 3 });
   detail.tap.fastGreat = 0;
   detail.tap.lateGreat = 1;
   const acc = { dx: report.computed.dx + 2 ** -46, classic: report.computed.classic };
-  const mismatch = checkPlay({ ...score, detail, acc }, 0, chart, events, 120);
+  const mismatch = checkPlay({ ...score, detail, acc }, 0, chart, events);
   expect(mismatch.trace).toEqual(trace);
   expect(mismatch.report).toMatchObject({ scoreMatched: true, exactScoreMatched: false, detailMatched: false });
   expect(mismatch.report.detailDifferences).toEqual([
@@ -132,9 +131,10 @@ it('runs entirely offline and does not let the submitted score or counts influen
 
 it('does not shift the clock to satisfy even a complete and plausible Tap histogram', () => {
   const text = '&first=0.9\n&inote_1=(150){8}' + '1,'.repeat(96);
-  const events = Array.from({ length: 96 * 12 }, (_, i) => ({
-    time: (920 + Math.round(i * 1000 / 60)) / 1000, inputId: i % 12 < 2 ? 0 : 16, state: i % 2 ? 0 as const : 1 as const,
-  }));
+  const contacts = Array.from({ length: 96 * 12 }, (_, i): Contact => [
+    0.92 + i / 60, i % 12 < 2 ? 0 : 16, i % 2 ? 0 : 1,
+  ]);
+  const events = decodeReplay(recording(contacts, {}, 60, 21));
   const raw = replayFromInputs(0, text, events);
   const tap = {
     miss: 0, lateGood: 0, lateGreat3rd: 0, lateGreat2nd: 0, lateGreat: 0, latePerfect3rd: 0, latePerfect2nd: 0,
@@ -143,19 +143,17 @@ it('does not shift the clock to satisfy even a complete and plausible Tap histog
   const checked = checkPlay({ ...score, levelHash: raw.trace.levelHash, detail: { tap }, judge_style: 0,
     dxScore: 288, acc: { dx: 100, classic: 100 }, comboState: 3 }, 0, text, events);
   expect(checked.trace).toStrictEqual(raw.trace);
-  expect(checked.report.observedRate).toBe(60);
+  expect(checked.report.frames).toBe(1321);
   expect(checked.report.computed.dxScore).toBe(192);
   expect(checked.report.scoreMatched).toBe(false);
 });
 
-it('selects the simulation clock explicitly and ignores similarly named fields in the recording', () => {
+it('uses the mapped time only when enabled in the recording', () => {
   const text = '&first=1.012\n&inote_1=(120){4}1,';
-  const record = { version: 1, inputId: 0, state: 1, timestampMs: 1059, inputTimestampJudge: false, pressTime: 1.012 };
-  const events = decodeReplay({ records: [record] });
-  const pressed = replayFromInputs(0, text, events, 60);
-  const observed = replayFromInputs(0, text, events, 60, false);
-  expect(pressed.report).toMatchObject({ inputTimestampJudge: true, computed: { dxScore: 2 } });
+  const run = (enabled: boolean) => replayFromInputs(0, text,
+    decodeReplay(recording([[1.07, 0, 1, 1.012]], { input_timestamp_judge: enabled })));
+  const pressed = run(true), observed = run(false);
+  expect(pressed.report).toMatchObject({ inputTimestampJudge: true, computed: { dxScore: 3 } });
   expect(observed.report).toMatchObject({ inputTimestampJudge: false, computed: { dxScore: 1 } });
   expect(observed.trace.notes[0].time).toBe(pressed.trace.notes[0].time);
-  expect(replayFromInputs(0, text, events, undefined, false).trace).toEqual(replayFromInputs(0, text, events).trace);
 });

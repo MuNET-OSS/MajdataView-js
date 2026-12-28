@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createReplayClock, detectReplayClock } from '../../src/core/replayClock';
-import type { ReplayEvent } from '../../src/core/replay';
+import { createReplayClock, recordedClock } from '../../src/core/replayClock';
 
 describe('observed Game frames', () => {
   it('retains irregular signed anchors, interpolates idle frames and extends both tails', () => {
@@ -62,39 +61,25 @@ describe('observed Game frames', () => {
   });
 });
 
-describe('IORecorder frame detection', () => {
-  // A nominal display cadence with a phase offset, millisecond jitter, and
-  // idle frames missing from the recording.
-  const samples = (fps: number) => Array.from({ length: 1900 }, (_, i) =>
-    Math.round((i - 57) * 1000 / fps + 3 + Math.sin(i * 3.1)) / 1000,
-  ).filter((_, i) => i % 3 !== 0);
-
-  it.each([60, 120, 144, 60000 / 1001])('detects the %f Hz cadence without requantizing input', (fps) => {
-    const times = samples(fps);
-    const clock = detectReplayClock(times)!;
-    expect(clock.fps).toBeCloseTo(fps, 8);
-    expect(times.map((t) => clock.timeAt(clock.frameAtOrAfter(t)))).toEqual(times);
+describe('IORecorder frame clock', () => {
+  it('keeps a long gap as one frame and gives identical times separate indices', () => {
+    const frames = [-1, -0.75, -0.75, 10.25].map((time, index) => ({ time, delta: index / 60 }));
+    const clock = recordedClock(frames);
+    expect(clock.frameAtOrAfter(-1)).toBe(0);
+    expect(clock.frameAtOrAfter(-0.75)).toBe(1);
+    expect(clock.frameAtOrAfter(-0.74999)).toBe(3);
+    expect(clock.frameAtOrAfter(0)).toBe(3);
+    expect(clock.frameAtOrAfter(11)).toBe(4);
+    expect([0, 1, 2, 3].map(clock.timeAt)).toEqual([-1, -0.75, -0.75, 10.25]);
+    expect(clock.nextAnchor(1)).toBe(2);
+    expect(clock.timeAt(4)).toBe(Infinity);
   });
 
-  it('accepts repeated contacts in Game scan order and rejects mixed independent timestamps', () => {
-    const events = samples(60).flatMap((time, i): ReplayEvent[] => [
-      { time, inputId: 130, state: i % 2 ? 0 : 1 },
-      { time, inputId: 2, state: 0 },
-      { time, inputId: 2, state: 1 },
-    ]);
-    expect(detectReplayClock(events)?.fps).toBe(60);
-    const mixed = [...events];
-    mixed.splice(3, 0, { time: events[2].time + 0.002, inputId: 5, state: 1 });
-    expect(detectReplayClock(mixed)).toBeUndefined();
-    [events[0], events[1]] = [events[1], events[0]];
-    expect(detectReplayClock(events)).toBeUndefined();
-  });
-
-  it('leaves sparse, disordered and uncorrelated event recordings alone', () => {
-    expect(detectReplayClock([1, 2, 3])).toBeUndefined();
-    expect(detectReplayClock(samples(60).reverse())).toBeUndefined();
-    expect(detectReplayClock([...samples(60), NaN])).toBeUndefined();
-    expect(detectReplayClock(samples(60).map((t) => t * 20))).toBeUndefined();
-    expect(detectReplayClock(samples(60).map((t) => t * 1.033))).toBeUndefined();
+  it.each([60, 120, 144, 60000 / 1001])('does not resample irregular updates near %f Hz', (fps) => {
+    const frames = Array.from({ length: 1900 }, (_, i) => ({
+      time: Math.fround((i - 57) / fps + Math.sin(i * 3.1) * 0.001), delta: Math.fround(1 / fps),
+    })).filter((_, i) => i % 3 !== 0);
+    const clock = recordedClock(frames);
+    expect(frames.map(({ time }) => clock.timeAt(clock.frameAtOrAfter(time)))).toEqual(frames.map((f) => f.time));
   });
 });

@@ -35,7 +35,7 @@ describe('Game head judgment on IORecorder timestamps', () => {
 
   it('preserves a sub-millisecond tap when the original frame time is available', () => {
     const note = tap(8, 1.1006);
-    // IORecorder v1 rounds both input times to 1001 ms. The earlier one
+    // Integer milliseconds would round both input times to 1001 ms. The earlier one
     // falls just outside the six-frame Fast Great window.
     const times = [1.00055, 1.001];
     expect(times.map(time => Math.round(Math.fround(time) * 1000))).toEqual([1001, 1001]);
