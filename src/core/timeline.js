@@ -32,8 +32,9 @@ const hit = (grade = 7) => grade > 0 && grade < 14;
 
 // NoteLoader creates ordinary notes first, followed by a block of stars
 // per folded track. Input queues, EachLine bindings and depth share this order.
-const headGroup = (n) => n.kind === 'star' || n.slideHead ? 1 + (n.slideOrder ?? 0) : 0;
-export const noteLoadOrder = (a, b) => a.time - b.time || headGroup(a) - headGroup(b);
+const headGroup = (n) => !n.unfolded && (n.kind === 'star' || n.slideHead) ? 1 + (n.slideOrder ?? 0) : 0;
+export const noteLoadOrder = (a, b) =>
+  (a.pointIndex ?? a.time) - (b.pointIndex ?? b.time) || headGroup(a) - headGroup(b);
 
 // Leave room for the longest Break and Hanabi clips, even on a late replay judgement.
 const EFFECT_DURATION = 48 / 60;
@@ -196,18 +197,27 @@ export function noteSpeed(setting) {
 export const touchDuration = (speed) =>
   f32(f32(3.209385682) * f32(f32(speed) ** f32(-0.9549621752)));
 
-// The replay contains no scroll settings. Use NoteLoader's desktop defaults
-// for admission and ordering, independent of the current display speed.
+// The loader records the resulting lead once per chart HS. Any omitted
+// categories use Game's defaults, independent of the viewer's scroll speed.
 const appearRate = f32(0.265);
 const scaledDistance = f32(f32(1 - f32(appearRate * f32(1.225))) + f32(f32(4.8) * appearRate));
 const defaultScroll = noteSpeed(7.5);
 export function replayAppearance(n) {
-  const speed = Math.abs(f32(n.speed ?? 1));
-  const lead = n.kind.startsWith('touch') ? touchDuration(7.5 * speed)
-    : f32(scaledDistance / f32(f32(defaultScroll * speed) * appearRate));
-  // Only pooled notes use the 150 ms minimum. At the default fade offset
-  // AddSlideToQueue's appearance always precedes its fade-in.
-  return f32(gameNoteTime(n) - (n.kind === 'slide' ? lead : Math.max(lead, f32(0.15))));
+  const hs = f32(n.speed ?? 1);
+  if (hs === 0) return -Infinity;
+  const lead = n.spawnLead;
+  const time = gameNoteTime(n);
+  if (n.kind.startsWith('touch')) {
+    const duration = lead?.touch_sec ?? touchDuration(7.5 * Math.abs(hs));
+    return duration === 0 ? -Infinity : f32(time - Math.max(duration, f32(0.15)));
+  }
+  const speed = f32(defaultScroll * hs);
+  const ring = lead?.ring_sec ?? f32(scaledDistance / f32(Math.abs(speed) * appearRate));
+  const path = n.kind === 'slide';
+  const appear = f32(time - (path ? ring : Math.max(ring, f32(0.15))));
+  if (!path && n.kind !== 'star' && !n.slideHead) return appear;
+  const fade = f32(time - (lead?.slide_sec ?? f32(f32(3.926913) / speed)));
+  return Math.min(appear, path ? Math.max(fade, -5) : fade);
 }
 
 // HoldDrop.OnUpdate keeps the body between two distances, in 1080px disc units where the

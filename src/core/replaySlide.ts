@@ -4,7 +4,7 @@ import {
 } from './replay';
 import { createReplayClock, type ReplayClock } from './replayClock';
 import { autoHiddenArrows } from './slideMotion.js';
-import { lowerBound } from './timeline.js';
+import { lowerBound, replayAppearance } from './timeline.js';
 
 type SlideArea = {
   sensors: readonly number[];
@@ -304,8 +304,10 @@ function recordedSlide(note: SlideNote, inputs: ReplayInputs): ReplayJudgement {
   const timing = gameTiming(note);
   const target = f32(timing.target + settings.judge_offset_sec);
   const cutoff = f32(f32(timing.arrival + f32(good / 1000)) + Math.min(settings.judge_offset_sec, 0));
+  // SlideUpdater activates a path before its sensor pass on the same frame.
+  const active = f32(replayAppearance(note) - f32(0.15));
   const first = clock.frameAtOrAfter(firstSample(note.time - 0.05, clock,
-    (time) => f32(time - gameNoteTime(note)) >= f32(-0.05)));
+    (time) => time >= active && f32(time - gameNoteTime(note)) >= f32(-0.05)));
   const sample = recordedSensors(queues, inputs, first);
   const slideProgress: { time: number; hidden: number }[] = [];
   function hide(time: number, count: number) {

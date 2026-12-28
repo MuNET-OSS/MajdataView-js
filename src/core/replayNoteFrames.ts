@@ -110,8 +110,9 @@ export function sampleNoteFrames<T extends TimedNote>(
   notes: T[], inputs: ReplayInputs, clock: ReplayClock, create: (note: T) => Visit,
 ) {
   if (!notes.length) return;
-  // SettingDefaults.Debug on desktop, in NoteManager.OnPreUpdate order.
-  const pools = [96, 96, 64, 64].map((capacity) => ({
+  // NoteManager.OnPreUpdate order, with the desktop defaults when omitted.
+  const limits = inputs.settings?.pool_capacities ?? [96, 96, 64, 64];
+  const pools = limits.map((capacity) => ({
     capacity, cursor: 0, free: [] as number[], slots: [] as (Visit | undefined)[],
     pending: [] as { appear: number; spawn: number; visit: Visit }[],
   }));

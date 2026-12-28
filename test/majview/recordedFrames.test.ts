@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import fixture from '../fixtures/replay/game-playback.json';
 import { decodeReplay, gameJudgeTime, gameNoteTime, type ReplayData } from '../../src/core/replay';
 import { compileReplay } from '../../src/core/replayChart';
-import { scoreAt, scoreTimeline } from '../../src/core/timeline.js';
+import { replayAppearance, scoreAt, scoreTimeline } from '../../src/core/timeline.js';
 import { recording, type Contact } from './recording';
 
 function play(notes: string, data: ReplayData, first = '1') {
@@ -107,4 +107,59 @@ it('samples a held slide on recorded frames and ends only after subtracting the 
   expect(ordinary.frameIndex).toBeGreaterThan(338);
   data.playback_record.frames = frames.slice(0, 338);
   expect(result).toThrow('滑轨');
+});
+
+// Two 60 Hz Play Mode captures have the same input. Slow Touch admits the
+// next group before A1/A3 return their slots, so B3 inherits B2's grade.
+it('reuses Touch slots in the order determined by the recorded lead', () => {
+  const contacts: Contact[] = [
+    [1, 0, 1], [1, 2, 1], [1.05, 0, 0], [1.05, 2, 0],
+    [2.15, 8, 1, 2.14500022], [2.15, 9, 1, 2.14900017],
+  ];
+  function grades(touch_sec: number) {
+    const data = recording(contacts, { spawn_leads: [{ hs: 1, touch_sec }] }, 60);
+    return play('{2}A1/A3,B1/B2/B3,', data, '0.997').notes.map((n) => n.judgement.grade);
+  }
+  expect(grades(1.12405908)).toEqual([7, 7, 7, 6, 6]);
+  expect(grades(0.468566746)).toEqual([7, 7, 7, 6, 7]);
+});
+
+it('changes same-lane handoff only when admission or capacity changes the visit order', () => {
+  const contacts: Contact[] = [
+    [1, 0, 1], [1, 2, 1], [1.05, 0, 0], [1.05, 2, 0],
+    [124 / 60, 1, 1, 2.053], [124 / 60, 1, 1, 2.058],
+  ];
+  function grades(ring_sec: number) {
+    const data = recording(contacts, { spawn_leads: [{ hs: 1, ring_sec }] }, 60);
+    return play('{2}1/3,{16}2,2,', data, '0.997').notes.map((n) => n.judgement.grade);
+  }
+  expect(grades(1.24887514)).toEqual([7, 7, 4, 10]);
+  expect(grades(0.59394455)).toEqual([7, 7, 4, 0]);
+  const limited = recording([[1, 128, 1], [1, 128, 1]], { pool_capacities: [1, 0, 0, 0] });
+  expect(play('1/1,', limited).notes.map((n) => n.judgement.grade)).toEqual([7, 0]);
+});
+
+it('applies the fade-in lead to stars and paths, including the path-only clamp', () => {
+  const data = recording([], { spawn_leads: [{ hs: -2, ring_sec: 0.12, slide_sec: 7 }] });
+  const chart = play('<HS*-2>1-5[4:1],', data);
+  expect(chart.notes.map(replayAppearance)).toEqual([-6, -5]);
+  expect(play('<HS*0>1,', recording([])).notes.map(replayAppearance)).toEqual([-Infinity]);
+});
+
+it('uses the global offset and the actual slide-folding order for contested clicks', () => {
+  const run = (unfold_slides: boolean) => compileReplay({
+    first: '1', first_1: '2', inote_1: '(120){2}1x-5[4:1]/1b,',
+  }, 0, decodeReplay(recording([[1.09, 128, 1]], { unfold_slides })));
+  expect(run(false).notes.map((n) => n.time)).toEqual([1, 1, 1]);
+  expect(run(true).notes.map((n) => n.judgement.grade)).toEqual([7, 0, 0]);
+  expect(run(false).notes.map((n) => n.judgement.grade)).toEqual([0, 0, 2]); // 90 ms, LateGreat3rd
+});
+
+it('keeps separate source points distinct even at equal or reversed music times', () => {
+  const input = recording([[1, 128, 1], [1.02, 8, 1], [1.02, 9, 1], [1.02, 10, 1], [1.09, 129, 1]]);
+  const simultaneous = play('{128}1`B1/B2,B3/B4,', input);
+  expect(simultaneous.notes.map((n) => n.judgement.grade)).toEqual([7, 7, 7, 7, 0]);
+  const reversed = play('{256}1`2,2x,', input);
+  expect(reversed.notes.find((n) => n.ex)?.judgement.grade).toBe(0);
+  expect(reversed.notes.find((n) => n.lane === 2 && !n.ex)?.judgement.grade).toBeGreaterThan(0);
 });

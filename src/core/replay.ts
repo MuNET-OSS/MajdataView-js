@@ -1,7 +1,7 @@
 import { createReplayClock, recordedClock, type ReplayClock } from './replayClock';
 import { readPlayback, type PlaybackFrame, type PlaybackSettings, type ReplayData } from './playbackRecord';
 
-export type { OnlinePlayRecord, PlaybackFrame, PlaybackInput, PlaybackRandomMap, PlaybackRecord, PlaybackSettings, ReplayData } from './playbackRecord';
+export type { OnlinePlayRecord, PlaybackFrame, PlaybackInput, PlaybackRandomMap, PlaybackRecord, PlaybackSettings, PlaybackSpawnLead, ReplayData } from './playbackRecord';
 
 export interface ReplayEvent {
   /** State publication or event time, in music seconds. */

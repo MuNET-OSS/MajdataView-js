@@ -13,6 +13,7 @@ type Note = {
   ex?: boolean;
   each?: boolean;
   slideHead?: boolean;
+  pointIndex?: number;
   slideOrder?: number;
 };
 
@@ -43,8 +44,9 @@ function touchGroups(notes: readonly Note[]) {
   const points = new Map<number, Set<Note>>();
   for (const n of notes) {
     if (!touch(n) || n.mine || n.each === false) continue;
-    if (!points.has(n.time)) points.set(n.time, new Set());
-    points.get(n.time)!.add(n);
+    const point = n.pointIndex ?? n.time;
+    if (!points.has(point)) points.set(point, new Set());
+    points.get(point)!.add(n);
   }
   const groups: Note[][] = [];
   for (const pending of points.values()) {

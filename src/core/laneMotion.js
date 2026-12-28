@@ -34,8 +34,9 @@ export function bindEachLines(notes) {
   const points = new Map(), bindings = new Map();
   for (const n of notes) {
     if (n.mine || n.each === false || n.kind === 'slide' || n.kind.startsWith('touch')) continue;
-    if (!points.has(n.time)) points.set(n.time, []);
-    points.get(n.time).push(n);
+    const point = n.pointIndex ?? n.time;
+    if (!points.has(point)) points.set(point, []);
+    points.get(point).push(n);
   }
   for (const group of points.values()) {
     group.sort(noteLoadOrder);

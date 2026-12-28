@@ -41,6 +41,26 @@ describe('snake_case playback record', () => {
     expect(readPlayback(settings({ random_maps: [map], continuous_slide_path: true })).settings.random_maps).toEqual([map]);
   });
 
+  it('checks the recorded capacities and sparse leads at Single precision', () => {
+    const leads = [{ hs: 1, touch_sec: 0 }, { hs: -2, ring_sec: 0.32, slide_sec: -0.05 }];
+    const options = { unfold_slides: true, pool_capacities: [0, 48, 64, 4096], spawn_leads: leads };
+    const decoded = readPlayback(settings(options)).settings;
+    expect(decoded.unfold_slides).toBe(true);
+    expect(decoded.pool_capacities).toEqual(options.pool_capacities);
+    expect(decoded.spawn_leads).toEqual([leads[0], { hs: -2, ring_sec: Math.fround(0.32), slide_sec: Math.fround(-0.05) }]);
+    expect(readPlayback(settings({ spawn_leads: null, pool_capacities: null })).settings.spawn_leads).toBeUndefined();
+    for (const pool_capacities of [[], [0, 0, 0], [0, 0, -1, 2], [0, 1.5, 2, 3], [1, 1, 1, 4097], Array(4)]) {
+      expect(() => readPlayback(settings({ pool_capacities }))).toThrow();
+    }
+    for (const spawn_leads of [
+      [], Array(16385), [null], [leads[0], { hs: 1.00000001, ring_sec: 0 }], [{ hs: 0, touch_sec: 1 }],
+      [{ hs: 1e50, ring_sec: 1 }], [{ hs: 1 }], [{ hs: 1, touch_sec: 0, slide_sec: 1 }],
+      [{ hs: 1, touch_sec: -1 }], [{ hs: 1, ring_sec: NaN }], [{ hs: 1, ring_sec: 1, slide_sec: -86401 }],
+      [{ hs: 1, ring_sec: '1' }], [{ hs: 1, ring_sec: 1, slideSec: 1 }],
+    ]) expect(() => readPlayback(settings({ spawn_leads }))).toThrow();
+    expect(() => readPlayback(settings({ unfold_slides: 1 }))).toThrow();
+  });
+
   it('rejects obsolete formats, unsupported versions, missing members and unknown nested fields', () => {
     for (const invalid of [null, false, {}, [], new Uint8Array(6), { records: r.records }, { playback_record: null },
       record({ version: 2 }), record({ version: '1' }), record({ dxScore: 1 }), record({ records: null }),

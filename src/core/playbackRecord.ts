@@ -20,6 +20,14 @@ export interface PlaybackRandomMap {
   areas: readonly number[];
 }
 
+/** Game's precomputed appearance leads for one signed chart HS value. */
+export interface PlaybackSpawnLead {
+  hs: number;
+  ring_sec?: number | null;
+  touch_sec?: number | null;
+  slide_sec?: number | null;
+}
+
 export interface PlaybackSettings {
   /** Applied player, cache and analysis offset. Does not include the chart's &first. */
   audio_offset_sec: number;
@@ -35,6 +43,10 @@ export interface PlaybackSettings {
   subdivide_slide_judge_grade: boolean;
   button_ring_for_touch: boolean;
   continuous_slide_path?: boolean;
+  unfold_slides?: boolean;
+  /** Capacities in Tap/Star, Hold, Touch and TouchHold order. */
+  pool_capacities?: readonly number[] | null;
+  spawn_leads?: readonly PlaybackSpawnLead[] | null;
   random_maps?: readonly PlaybackRandomMap[] | null;
 }
 
@@ -57,9 +69,11 @@ export interface OnlinePlayRecord extends ReplayData {
 const settingsKeys = new Set([
   'audio_offset_sec', 'display_offset_sec', 'judge_offset_sec', 'touch_panel_offset_sec',
   'input_timestamp_judge', 'judge_mode', 'mirror', 'rotation', 'slide_skipping',
+  'unfold_slides', 'pool_capacities', 'spawn_leads',
   'subdivide_slide_judge_grade', 'button_ring_for_touch', 'continuous_slide_path', 'random_maps',
 ]);
 const recordKeys = new Set(['version', 'settings', 'frames', 'records']);
+const leadKeys = new Set(['hs', 'ring_sec', 'touch_sec', 'slide_sec']);
 const mapKeys = new Set(['point_index', 'areas']);
 const frameKeys = new Set(['time', 'delta']);
 const eventKeys = new Set(['frame_index', 'input_id', 'state', 'press_time']);
@@ -97,14 +111,42 @@ function readMaps(maps: readonly PlaybackRandomMap[]) {
   });
 }
 
+function readLeads(leads: readonly PlaybackSpawnLead[]) {
+  if (!Array.isArray(leads) || !leads.length || leads.length > 16384) throw Error('回放入池时间数量无效');
+  const seen = new Set<number>();
+  return Array.from(leads, (lead: PlaybackSpawnLead) => {
+    if (!validKeys(lead, leadKeys) || !Number.isFinite(lead.hs)
+        || (lead.ring_sec == null && (lead.touch_sec == null || lead.slide_sec != null))) {
+      throw Error('回放入池时间格式错误');
+    }
+    const hs = Math.fround(lead.hs);
+    if (!hs || !Number.isFinite(hs) || seen.has(hs)) throw Error('回放谱面 HS 无效或重复');
+    seen.add(hs);
+    const result: PlaybackSpawnLead = { hs };
+    if (lead.ring_sec != null) result.ring_sec = seconds(lead.ring_sec);
+    if (lead.slide_sec != null) result.slide_sec = seconds(lead.slide_sec);
+    if (lead.touch_sec != null) {
+      result.touch_sec = seconds(lead.touch_sec);
+      if (result.touch_sec < 0) throw Error('回放触摸入池时间无效');
+    }
+    return result;
+  });
+}
+
 function readSettings(s: PlaybackSettings): PlaybackSettings {
   if (!validKeys(s, settingsKeys) || (s.judge_mode !== 'modern' && s.judge_mode !== 'classic')
       || (s.mirror !== 'off' && s.mirror !== 'lr' && s.mirror !== 'ud')
       || !Number.isInteger(s.rotation) || s.rotation < 0 || s.rotation > 7
       || typeof s.input_timestamp_judge !== 'boolean' || typeof s.slide_skipping !== 'boolean'
       || typeof s.subdivide_slide_judge_grade !== 'boolean' || typeof s.button_ring_for_touch !== 'boolean'
+      || (s.unfold_slides !== undefined && typeof s.unfold_slides !== 'boolean')
       || (s.continuous_slide_path !== undefined && typeof s.continuous_slide_path !== 'boolean')) {
     throw Error('回放判定设置格式错误');
+  }
+  const limits = s.pool_capacities;
+  if (limits != null && (!Array.isArray(limits) || limits.length !== 4
+      || [...limits].some((limit) => !Number.isInteger(limit) || limit < 0 || limit > 4096))) {
+    throw Error('回放音符池容量无效');
   }
   return {
     ...s,
@@ -112,6 +154,8 @@ function readSettings(s: PlaybackSettings): PlaybackSettings {
     display_offset_sec: seconds(s.display_offset_sec),
     judge_offset_sec: seconds(s.judge_offset_sec),
     touch_panel_offset_sec: seconds(s.touch_panel_offset_sec),
+    pool_capacities: limits?.slice(),
+    spawn_leads: s.spawn_leads == null ? undefined : readLeads(s.spawn_leads),
     random_maps: s.random_maps == null ? undefined : readMaps(s.random_maps),
   };
 }

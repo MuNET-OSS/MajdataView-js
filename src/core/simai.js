@@ -970,7 +970,10 @@ function foldedSources(notes) {
 export function compileChart(fields, difficulty, playback = undefined) {
   const text = fields['inote_' + (difficulty + 1)];
   if (!text) throw Error('This difficulty has no chart.');
-  const first = Number(fields['first_' + (difficulty + 1)] ?? fields.first ?? 0);
+  // Game loads SimaiFile.Offset once for every difficulty. The editor also
+  // accepts a first_N override for previewing an individual chart.
+  const offset = playback ? fields.first : fields['first_' + (difficulty + 1)] ?? fields.first;
+  const first = Number(offset ?? 0);
   // GamePlayManager passes a Single to AddOffset, which adds it to Double
   // timing points. Keep the exact authoring times for the editor and audio.
   const gameOffset = f32(f32(first) + (playback?.audio_offset_sec ?? 0));
@@ -979,6 +982,7 @@ export function compileChart(fields, difficulty, playback = undefined) {
   // AddOffset operates twice on Double timing points. Do not fold the
   // display correction into the first Single operand or into click times.
   const at = (seconds) => seconds + (playback ? gameOffset : first) - display;
+  const leads = new Map(playback?.spawn_leads?.map((entry) => [entry.hs, entry]));
   const maps = playback?.random_maps;
   let mapIndex = -1;
   let moved = playback && (playback.mirror !== 'off' || playback.rotation) ? placement(playback) : null;
@@ -1016,7 +1020,7 @@ export function compileChart(fields, difficulty, playback = undefined) {
 
     // Slides are built first: a star head is only worth drawing when one of its slides is
     // drawable, so the heads below look their slides up here.
-    const sources = paths.length > 1 ? foldedSources(playable) : null;
+    const sources = !playback?.unfold_slides && paths.length > 1 ? foldedSources(playable) : null;
     const slides = new Map();
     for (const note of paths) {
       const original = slides.get(sources?.get(note));
@@ -1118,6 +1122,16 @@ export function compileChart(fields, difficulty, playback = undefined) {
     const gameTime = f32(timingPoint.time + gameOffset - display);
     if (gameTime !== f32(time)) {
       for (const n of group) n.gameTime = gameTime;
+    }
+    // Distinct source points can coincide, or a grace note can fall after
+    // the following point. Queues and Touch groups follow source order.
+    if (playback) {
+      const lead = leads.get(speed);
+      for (const n of group) {
+        n.pointIndex = pointIndex;
+        if (playback.unfold_slides) n.unfolded = true;
+        if (lead) n.spawnLead = lead;
+      }
     }
     notes.push(...group);
   }
