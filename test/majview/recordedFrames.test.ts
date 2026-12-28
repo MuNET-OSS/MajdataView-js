@@ -2,7 +2,9 @@ import { expect, it } from 'vitest';
 import fixture from '../fixtures/replay/game-playback.json';
 import { decodeReplay, gameJudgeTime, gameNoteTime, type ReplayData } from '../../src/core/replay';
 import { compileReplay } from '../../src/core/replayChart';
-import { replayAppearance, scoreAt, scoreTimeline } from '../../src/core/timeline.js';
+import { restoredArrows } from '../../src/core/slideMotion.js';
+import { holdBodyTime } from '../../src/core/holdMotion.js';
+import { replayAppearance, scoreAt, scoreTimeline, soundEvents } from '../../src/core/timeline.js';
 import { recording, type Contact } from './recording';
 
 function play(notes: string, data: ReplayData, first = '1') {
@@ -162,4 +164,33 @@ it('keeps separate source points distinct even at equal or reversed music times'
   const reversed = play('{256}1`2,2x,', input);
   expect(reversed.notes.find((n) => n.ex)?.judgement.grade).toBe(0);
   expect(reversed.notes.find((n) => n.lane === 2 && !n.ex)?.judgement.grade).toBeGreaterThan(0);
+});
+
+it('merges judge sounds only within a single update, even if clock values coincide', () => {
+  const data = recording([[1, 128, 1], [1, 129, 1], [1.005, 130, 1], [1.01, 131, 1]], {}, 200);
+  const frames = data.playback_record.frames.slice();
+  frames[402] = { ...frames[402], time: frames[401].time };
+  data.playback_record.frames = frames;
+  const chart = play('1/2/3/4,', data);
+  expect(chart.notes.map((n) => n.judgement.frameIndex)).toEqual([400, 400, 401, 402]);
+  const events = soundEvents(chart);
+  expect(events.filter((e) => e.name === 'judge').map((e) => e.time)).toEqual([1, Math.fround(1.005), Math.fround(1.005)]);
+  expect(events.filter((e) => e.name === 'answer')).toEqual([{ name: 'answer', time: 1, length: 0 }]);
+});
+
+it('uses the actual first hold body check and next slide update for visual feedback', () => {
+  const hold = play('1h[4:2],', recording([[1, 128, 1]], { judge_offset_sec: 0.006875 })).notes[0];
+  expect(holdBodyTime(hold, undefined)).toBe(Math.fround(1.11));
+  const data = recording([[1.45, 8, 1]], {}, 100);
+  const frames = data.playback_record.frames.slice();
+  frames.splice(246, 3);
+  data.playback_record.frames = frames;
+  const chart = play('1?-5[2:1],', data, '1.5');
+  const note = chart.notes[0];
+  expect(note.judgement.slideStartFrameIndex).toBe(245);
+  const hidden = note.judgement.slideProgress![0];
+  expect(hidden.frameIndex).toBe(245);
+  expect(hidden.hidden).toBeGreaterThan(0);
+  expect(restoredArrows(note, 1.48, 10, undefined, chart.replay.frames)).toBe(0);
+  expect(restoredArrows(note, 1.50, 10, undefined, chart.replay.frames)).toBe(hidden.hidden);
 });

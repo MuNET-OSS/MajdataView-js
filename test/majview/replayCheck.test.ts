@@ -23,6 +23,12 @@ it('matches Game at 120 Hz and catches timing drift even when the final score ma
   const altered = structuredClone(sampled.trace);
   altered.notes[1].frameIndex!++;
   expect(compareTrace(sampled.trace, altered).first).toBe(1);
+  const moved = structuredClone(sampled.trace);
+  moved.notes[0].time += 2 ** -22; // Next representable Single after 2.5.
+  expect(compareTrace(sampled.trace, moved).first).toBe(0);
+  const nextFrame = structuredClone(sampled.trace);
+  nextFrame.notes[7].slideProgress![0].frameIndex!++;
+  expect(compareTrace(sampled.trace, nextFrame).first).toBe(7);
 });
 
 it('compares a single play, loads only IO and chart text, and omits player information', async () => {

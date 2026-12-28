@@ -309,15 +309,15 @@ function recordedSlide(note: SlideNote, inputs: ReplayInputs): ReplayJudgement {
   const first = clock.frameAtOrAfter(firstSample(note.time - 0.05, clock,
     (time) => time >= active && f32(time - gameNoteTime(note)) >= f32(-0.05)));
   const sample = recordedSensors(queues, inputs, first);
-  const slideProgress: { time: number; hidden: number }[] = [];
-  function hide(time: number, count: number) {
+  const slideProgress: NonNullable<ReplayJudgement['slideProgress']> = [];
+  function hide(frameIndex: number, count: number) {
     const hidden = Math.min(count, bars.length);
     const previous = slideProgress.at(-1);
     if (hidden <= (previous?.hidden ?? 0)) return;
-    if (previous?.time === time) previous.hidden = hidden;
-    else slideProgress.push({ time, hidden });
+    if (previous?.frameIndex === frameIndex) previous.hidden = hidden;
+    else slideProgress.push({ time: frames[frameIndex].time, hidden, frameIndex });
   }
-  let slideStart: number | undefined;
+  let slideStart: number | undefined, slideStartFrameIndex: number | undefined;
   let pending: { grade: number; wait: number } | undefined;
   const steps = note.mine ? autoplaySteps(note, timing, clock) : [];
   let step = 0;
@@ -326,38 +326,41 @@ function recordedSlide(note: SlideNote, inputs: ReplayInputs): ReplayJudgement {
     // SlideCheck runs before this frame's SensorCheck. End happens one
     // update after the countdown first becomes nonpositive.
     if (pending) {
-      if (pending.wait <= 0) return { time, frameIndex: i, grade: pending.grade, slideStart, slideProgress };
+      if (pending.wait <= 0) return { time, frameIndex: i, grade: pending.grade, slideStart, slideStartFrameIndex, slideProgress };
       pending.wait = f32(pending.wait - delta);
       continue;
     }
     if (queues.every((queue) => !remaining(queue))) {
-      hide(time, bars.length);
+      hide(i, bars.length);
       pending = recordedSlideGrade(note, timing, inputs, time);
       continue;
     }
     if (time > cutoff) {
       const grade = queues.some((queue) => remaining(queue) > 1) ? 0 : 1;
-      return { time, frameIndex: i, grade, slideStart, slideProgress };
+      return { time, frameIndex: i, grade, slideStart, slideStartFrameIndex, slideProgress };
     }
     const held = sample(i);
     let progress: number | undefined;
     for (const queue of queues) progress = advance(queue, held, true) ?? progress;
     if (progress !== undefined) {
-      if (!note.mine) slideStart ??= time;
+      if (!note.mine && slideStart === undefined) {
+        slideStart = time;
+        slideStartFrameIndex = i;
+      }
       const classicEnd = settings.judge_mode === 'classic' && queues.every((q) => remaining(q) <= 1);
-      hide(time, wifi ? classicEnd ? 8 : wifiProgress(queues) : progress);
+      hide(i, wifi ? classicEnd ? 8 : wifiProgress(queues) : progress);
     }
     if (note.mine && time >= target) {
-      hide(time, bars.length);
+      hide(i, bars.length);
       pending = { grade: 7, wait: timing.wait };
       continue;
     }
     while (step < steps.length && steps[step].time <= time) {
       const event = steps[step++];
-      if (wifi) hide(time, event.hidden);
+      if (wifi) hide(i, event.hidden);
       for (const q of queues) {
         if (q.index >= event.index) continue;
-        if (!wifi) hide(time, q.areas[q.index].finish);
+        if (!wifi) hide(i, q.areas[q.index].finish);
         q.index = Math.min(q.areas.length, event.index);
         q.seen.clear();
       }

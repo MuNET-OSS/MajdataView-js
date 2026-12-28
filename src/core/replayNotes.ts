@@ -384,7 +384,7 @@ function sampledHold(n: Note, clock: ReplayClock, inputs: ReplayInputs, group?: 
     const result: ReplayJudgement = { time, grade, headGrade: head.grade, headTime: head.time, held };
     // The head can be displaying rings while the first body checks still
     // return early for release grace. No material change occurs until then.
-    if (!n.mine && duration > 0 && open < close && bodyTime !== open) result.bodyTime = bodyTime;
+    if (!n.mine && (inputs.frames || (duration > 0 && open < close && bodyTime !== open))) result.bodyTime = bodyTime;
     return result;
   };
 }

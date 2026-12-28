@@ -377,7 +377,7 @@ export class Board {
     const trackStyle = path.wifi && n.mine && n.brk && !this.skin.wifi_break_mine_0 ? '_mine' : style;
     const progress = slideProgress(n, time);
     const first = hiddenArrows(n, time, progress);
-    const restored = first && restoredArrows(n, time, speed, gameFrameRate(this.chart));
+    const restored = first && restoredArrows(n, time, speed, gameFrameRate(this.chart), this.chart.replay?.frames);
     const gap = first - restored;
     const glow = n.brk && slideFadeComplete(n, time);
     // Draw both visible ranges backwards so the first pass of a loop covers the second one.

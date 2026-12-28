@@ -61,7 +61,8 @@ export interface ReplayJudgement {
   /** First body update requesting the TouchHold riser, when sampled separately. */
   riserStart?: number;
   slideStart?: number;
-  slideProgress?: { time: number; hidden: number }[];
+  slideStartFrameIndex?: number;
+  slideProgress?: { time: number; hidden: number; frameIndex?: number }[];
 }
 
 // Game compares single-precision deltas in milliseconds. Keep chart and

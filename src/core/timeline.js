@@ -65,35 +65,35 @@ export function chartStart(chart) {
 
 export function soundEvents(chart) {
   const raw = [];
-  const add = (time, name, length = 0) => raw.push({ time, name, length });
+  const add = (time, name, frame, length = 0) => raw.push({ time, name, frame, length });
   for (const time of clockTimes(chart)) add(time, 'clock');
   // Answer follows the chart. The player's feedback follows the recorded inputs,
   // including early hits, interrupted TouchHolds and failed slides.
-  const tap = (time, grade, note) => {
+  const tap = (time, grade, frame, note) => {
     if (!hit(grade)) return;
     if (note?.brk) {
-      if (grade === 7) add(time, 'break');
-      add(time, 'judge_break');
-    } else if (note?.ex) add(time, 'judge_ex');
+      if (grade === 7) add(time, 'break', frame);
+      add(time, 'judge_break', frame);
+    } else if (note?.ex) add(time, 'judge_ex', frame);
     else {
       const rank = Math.abs(grade - 7);
-      add(time, rank === 6 ? 'tap_good' : rank >= 3 ? 'tap_great' : 'judge');
+      add(time, rank === 6 ? 'tap_good' : rank >= 3 ? 'tap_great' : 'judge', frame);
     }
   };
   for (const n of chart.notes) {
     const result = n.judgement;
     const grade = result?.grade ?? 7;
-    const time = judgementTime(n);
+    const time = judgementTime(n), frame = result?.frameIndex;
     if (n.mine) {
-      if (!hit(grade) && n.kind !== 'slide') add(time, 'tap_miss');
+      if (!hit(grade) && n.kind !== 'slide') add(time, 'tap_miss', frame);
       continue;
     }
     if (n.kind === 'slide') {
       const start = result ? result.slideStart : n.travel;
-      if (start != null) add(start, n.brk ? 'slide_break_start' : 'slide');
+      if (start != null) add(start, n.brk ? 'slide_break_start' : 'slide', result?.slideStartFrameIndex);
       if (n.brk && grade === 7) {
-        add(time, 'slide_break_slide');
-        add(time, 'break');
+        add(time, 'slide_break_slide', frame);
+        add(time, 'break', frame);
       }
       continue;
     }
@@ -105,41 +105,44 @@ export function soundEvents(chart) {
       if (chart.autoplayFrameRate && result) {
         // Enable autoplay plays a separate head sound. The visual firework
         // still belongs to End, and the riser starts on the next body check.
-        tap(result.headTime, result.headGrade, n);
-        if (n.firework && hit(result.headGrade)) add(result.headTime, 'hanabi');
+        tap(result.headTime, result.headGrade, result.headFrameIndex, n);
+        if (n.firework && hit(result.headGrade)) add(result.headTime, 'hanabi', result.headFrameIndex);
         const start = result.riserStart;
-        if (start != null && start < time) add(start, 'touchHold_riser', time - start);
+        if (start != null && start < time) add(start, 'touchHold_riser', result?.headFrameIndex, time - start);
       } else {
         // TouchHoldDrop.BodyCheck keeps requesting the riser after a successful
         // head until End(). Only a recovered miss depends on the held spans.
         if ((!result && long) || (result?.headGrade != null && hit(result.headGrade))) {
           const start = result?.headTime ?? n.time;
-          if (time > start) add(start, 'touchHold_riser', time - start);
+          if (time > start) add(start, 'touchHold_riser', result?.headFrameIndex, time - start);
         } else if (result) {
           for (const span of result.held ?? []) {
-            if (span.end > span.start) add(span.start, 'touchHold_riser', span.end - span.start);
+            if (span.end > span.start) add(span.start, 'touchHold_riser', undefined, span.end - span.start);
           }
         }
       }
-      tap(time, grade);
+      tap(time, grade, frame);
     } else if (n.kind === 'touch' && !n.brk) {
-      if (hit(grade)) add(time, 'touch');
+      if (hit(grade)) add(time, 'touch', frame);
     } else if (n.kind === 'hold') {
-      tap(result?.headTime ?? n.time, result?.headGrade ?? grade, n);
+      tap(result?.headTime ?? n.time, result?.headGrade ?? grade, result?.headFrameIndex, n);
       // Even a sub-frame Hold can end on a later update than its head.
-      if (long || result) tap(time, grade);
-    } else tap(time, grade, n);
-    if (n.firework && hit(grade) && n.kind.startsWith('touch')) add(time, 'hanabi');
+      if (long || result) tap(time, grade, frame);
+    } else tap(time, grade, frame, n);
+    if (n.firework && hit(grade) && n.kind.startsWith('touch')) add(time, 'hanabi', frame);
   }
-  raw.sort((a, b) => a.time - b.time);
+  raw.sort((a, b) => a.time - b.time || (a.frame ?? -1) - (b.frame ?? -1));
   const events = [];
   const last = new Map();
   const fps = gameFrameRate(chart);
-  for (const e of raw) {
-    const previous = last.get(e.name);
+  for (const { frame, ...e } of raw) {
+    const prior = last.get(e.name);
+    const previous = prior?.event;
+    // NoteAudioManager clears its one-shot requests every update, even
+    // when the music clock did not advance or several frames fit in 1/60 s.
     const sampled = fps && e.name !== 'answer' && e.name !== 'clock';
-    const sameUpdate = previous && (sampled
-      ? Math.round(e.time * fps) === Math.round(previous.time * fps)
+    const sameUpdate = previous && (frame != null ? frame === prior.frame
+      : sampled ? Math.round(e.time * fps) === Math.round(previous.time * fps)
       : e.time - previous.time < FRAME);
     if (sameUpdate || (previous?.length > 0 && e.time < previous.time + previous.length)) {
       // 只有持续音（touchhold 的 riser）要把长度延到后一个的结尾；一次性的音效 length 是 0（播完为止），
@@ -147,9 +150,8 @@ export function soundEvents(chart) {
       if (previous.length > 0) previous.length = Math.max(previous.length, e.time + e.length - previous.time);
       continue;
     }
-    const event = { ...e };
-    events.push(event);
-    last.set(e.name, event);
+    events.push(e);
+    last.set(e.name, { frame, event: e });
   }
   return events;
 }

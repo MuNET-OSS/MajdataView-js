@@ -38,8 +38,8 @@ export function compareTrace(actual: Trace, expected: Trace) {
   }
   const different = { grade: 0, headGrade: 0, time: 0, slideProgress: 0, combo: 0, dxScore: 0 };
   let first: number | null = null;
-  // Allow for the float clock serialized by Game. Times are in seconds.
-  const near = (a: number, b: number) => Math.abs(a - b) <= 0.00002;
+  // Compare the exact Single that Game serialized, including one-ULP changes.
+  const sameSample = (a: number, b: number) => Number.isFinite(b) && Math.fround(a) === Math.fround(b);
   for (const [i, a] of actual.notes.entries()) {
     const b = expected.notes[i];
     if (a.kind !== b?.kind) throw Error('参考结果的音符种类不匹配，索引 ' + i);
@@ -47,10 +47,11 @@ export function compareTrace(actual: Trace, expected: Trace) {
     for (const key of ['grade', 'headGrade', 'combo', 'dxScore'] as const) {
       if (a[key] !== b[key]) mismatch(key);
     }
-    if (!near(a.time, b.time) || (b.frameIndex !== undefined && a.frameIndex !== b.frameIndex)) mismatch('time');
+    if (!sameSample(a.time, b.time) || (b.frameIndex !== undefined && a.frameIndex !== b.frameIndex)) mismatch('time');
     const left = a.slideProgress ?? [], right = b.slideProgress ?? [];
     if (left.length !== right.length || left.some((e, j) =>
-      e.hidden !== right[j].hidden || !near(e.time, right[j].time))) mismatch('slideProgress');
+      e.hidden !== right[j].hidden || !sameSample(e.time, right[j].time)
+      || (right[j].frameIndex !== undefined && e.frameIndex !== right[j].frameIndex))) mismatch('slideProgress');
   }
   return { first, different };
 }
