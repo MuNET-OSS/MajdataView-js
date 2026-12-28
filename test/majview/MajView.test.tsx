@@ -428,7 +428,7 @@ it('preloads the demo clock once and applies the selected replay speed', async (
     createGain() { return { gain: {}, connect() {}, disconnect() {} }; }
     async decodeAudioData() { return { duration: 10 }; }
   });
-  const fetch = vi.fn(async (_url: string | URL) => new Response(new Uint8Array(1)));
+  const fetch = vi.fn<(url: string | URL) => Promise<Response>>(async () => new Response(new Uint8Array(1)));
   vi.stubGlobal('fetch', fetch);
   const load = vi.spyOn(Transport, 'load');
   try {
