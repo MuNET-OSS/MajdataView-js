@@ -6,7 +6,7 @@ import { slideTable } from './slideTables.js';
 function connect(segments) {
   const first = segments[0].shape;
   const last = segments.at(-1).shape;
-  const bars = [], stars = [first.start], parts = [];
+  const bars = [], stars = [first.start], hiddenByPose = [0], parts = [];
   let length = 0, code = '';
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i].shape;
@@ -19,11 +19,14 @@ function connect(segments) {
       const p = { ...bar, distance: length + bar.distance };
       bars.push(p);
       stars.push(p);
+      hiddenByPose.push(bars.length);
     }
     length += s.length;
     stars.push({ ...s.end, distance: length });
+    // The guide visits each joint without crossing an extra arrow.
+    hiddenByPose.push(bars.length);
   }
-  return { ...last, code, start: first.start, bars, stars, parts, length, roundedEnd: false };
+  return { ...last, code, start: first.start, bars, stars, hiddenByPose, parts, length, roundedEnd: false };
 }
 
 const modernPaths = new WeakMap(), classicPaths = new WeakMap();
@@ -142,13 +145,5 @@ function generatedTable(path) {
   const count = bars.length + 2 + Number(Boolean(path.conditional || path.roundedEnd));
   queue.push({ sensors: [nodes.at(-1).sensor], on: count, finish: count, skippable: true, last: true });
   if (queue.length <= 3) queue[queue.length - 2].skippable = false;
-  // Generated areas can span very different numbers of arrows, especially
-  // across a transfer from an inner loop to the rim. Each arrow is also a
-  // guide pose, but endpoints and connecting joints are poses only.
-  let hidden = 0;
-  const hiddenByPose = stars.map((pose) => {
-    if (pose === bars[hidden]) hidden++;
-    return hidden;
-  });
-  return { queues: [queue], slideConst, hiddenByPose };
+  return { queues: [queue], slideConst };
 }

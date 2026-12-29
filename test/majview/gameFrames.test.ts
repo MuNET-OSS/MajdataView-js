@@ -50,6 +50,26 @@ function visibleBars(chart: ReturnType<typeof compileChart>, time: number) {
 describe('Chart preview slide erasure', () => {
   const compile = (token: string) => compileChart({ inote_1: '(172){1},,{8}' + token + ',' }, 0);
 
+  it.each(['1-5', '1-5b', '2^4', '1>6', '1<6', '1v1', '1V75', '1s5', '1z5', '1p5', '1q6', '1pp4', '1qq6', '1Q892K8'])(
+    'clears one arrow per guide pose on %s, including after seeking back', token => {
+      const preview = withAutoplay(compile(token + '[8:28]'), 60, 'guide');
+      const note = preview.notes.find(n => n.kind === 'slide')!;
+      const count = note.slidePath.bars.length;
+      const step = (note.end - note.travel) / (count + 1);
+      expect(visibleBars(preview, note.end)).toBe(0);
+      for (let i = count; i >= 0; i--) {
+        expect(visibleBars(preview, note.travel + (i + 0.25) * step)).toBe(count - i);
+      }
+    },
+  );
+
+  it('skips the joint even when a connection shares the predefined V table', () => {
+    const preview = withAutoplay(compile('1-7-5[8:28]'), 60, 'guide');
+    const note = preview.notes.find(n => n.kind === 'slide')!;
+    const at = (i: number) => note.travel + (note.end - note.travel) * (i + 0.25) / 29;
+    expect([13, 14, 15, 16, 28].map(i => visibleBars(preview, at(i)))).toEqual([14, 13, 13, 12, 0]);
+  });
+
   it.each([60, 120, 240])('clears the inner loop and rim in step with the guide at %i Hz', fps => {
     const raw = compile('1bp8<2b[8:28]');
     const game = withAutoplay(raw, fps);
@@ -69,19 +89,19 @@ describe('Chart preview slide erasure', () => {
     expect([36, 37, 38, 39].map(i => visibleBars(preview, pose(i)))).toEqual([48, 47, 47, 46]);
   });
 
-  it('keeps unplayed and partially played recordings on their own sensor events', () => {
-    const raw = compile('1p8<2[8:28]');
+  it.each([['1p8<2', 84], ['1-5', 19]] as const)('keeps the %s replay on its own sensor events', (token, bars) => {
+    const raw = compile(token + '[8:28]');
     const empty = withReplay(raw, indexReplay([], 120));
     const touched = withReplay(raw, indexReplay([
       { time: 3.2, inputId: 0, state: 1 }, { time: 3.3, inputId: 0, state: 0 },
     ], 120));
-    expect(visibleBars(empty, 6)).toBe(84);
-    expect(visibleBars(touched, 6)).toBe(80);
-    expect(visibleBars(touched, 3.1)).toBe(84);
+    expect(visibleBars(empty, 6)).toBe(bars);
+    expect(visibleBars(touched, 6)).toBe(bars - 4);
+    expect(visibleBars(touched, 3.1)).toBe(bars);
   });
 
-  it.each(['1-5[8:28]', '1w5[8:28]', '1-7-5[8:28]', '1p8<2[8:28]m', '1p8<2[0##0]'])(
-    'preserves Game events on predefined paths, mines and zero duration slides: %s', token => {
+  it.each(['1w5[8:28]', '1w5b[8:28]', '1w5m[8:28]', '1-5m[8:28]', '1p8<2[8:28]m', '1-5[0##0]', '1p8<2[0##0]'])(
+    'preserves Game events on WiFi, mines and zero duration slides: %s', token => {
       const raw = compile(token);
       const game = withAutoplay(raw), preview = withAutoplay(raw, 60, 'guide');
       for (const time of [2.85, 3, 4.5, 5.6, 7.5, 8]) {

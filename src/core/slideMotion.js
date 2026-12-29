@@ -114,12 +114,13 @@ function interpolateRotation(a, b, t) {
 
 const guidePoseIndex = (path, progress) => f32((path.stars.length - 1) * progress);
 
-// Only generated paths provide this lookup. Mines and zero-length slides
-// have their own clearance or timeout rules even in automatic preview.
+// Ordinary paths have one pose per arrow between the start and end.
+// Connections also have joint poses, so use their cumulative counts.
 export function guideHiddenArrows(n, progress) {
   const path = n.slidePath;
-  if (!path.hiddenByPose || n.mine || n.end <= n.travel) return;
-  return path.hiddenByPose[Math.floor(guidePoseIndex(path, progress))];
+  if (path.wifi || n.mine || n.end <= n.travel) return;
+  const pose = Math.floor(guidePoseIndex(path, progress));
+  return path.hiddenByPose?.[pose] ?? Math.min(pose, path.bars.length);
 }
 
 // SingleSlideBase moves by pose index, including the two endpoints and every

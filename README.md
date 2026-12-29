@@ -74,7 +74,7 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 不传回放来源时使用自动预览。切换来源会停止当前播放并取消未完成的回放请求。没有上传 IO、数据损坏或版本不受支持时，播放器显示错误并调用 `onReplayError`，避免把无回放的场次显示成全 Perfect。HTTP 错误可通过 `ReplayRequestError.status` 区分，常见的有 400、404 和 500。
 
-自动预览中，动态生成判定区的 Slide 按引导星经过箭头的顺序消箭。内外圈切换时，判定区的疏密不会改变消箭速度。连接点只参与星星移动。预定义判定表、WiFi、地雷和实际回放仍按 Game 的事件消箭。这项显示调整不改变结算、音效或判定时间。
+自动预览中，普通 Slide、连接 Slide 和 Slide Code 在引导星经过每个箭头时逐个消箭。连接点只参与星星移动。WiFi、地雷和成绩回放仍按 Game 的事件消箭。这项显示调整不改变结算、音效或判定时间。
 
 ### 输入与判定
 
