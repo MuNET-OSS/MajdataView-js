@@ -34,7 +34,7 @@ it('uses independent audio/display and judgment offsets, without applying &first
   expect(gameNoteTime(chart.notes[0])).toBe(arrival);
   expect(gameJudgeTime(chart.notes[0], chart.replay)).toBe(f(arrival + f(0.026)));
   expect(chart.notes[0].judgement.grade).toBe(7);
-  expect(replayTiming(chart).points).toEqual([{ time: chart.notes[0].time, deltaMs: expect.closeTo(0.0465, 3) }]);
+  expect(replayTiming(chart).points).toEqual([{ time: chart.notes[0].time, deltaMs: expect.closeTo(0.0465, 3), band: 'critical' }]);
 });
 
 it.each([true, false])('uses the same click clock and offsets as the head grade (input clock %s)', (enabled) => {
@@ -43,8 +43,8 @@ it.each([true, false])('uses the same click clock and offsets as the head grade 
   }));
   expect(replayTiming(chart)).toEqual({
     start: 0, end: 1, points: [
-      { time: 1, deltaMs: expect.closeTo(enabled ? -10 : 40, 3) },
-      { time: 1, deltaMs: expect.closeTo(enabled ? 18 : 28, 3) },
+      { time: 1, deltaMs: expect.closeTo(enabled ? -10 : 40, 3), band: 'critical' },
+      { time: 1, deltaMs: expect.closeTo(enabled ? 18 : 28, 3), band: 'perfect' },
     ],
   });
 });
@@ -53,8 +53,9 @@ it.each(['classic', 'modern'] as const)('keeps just the Hold head delta when an 
   const hold = (end: number) => play('1h[4:2],', recording([[1.06, 128, 1, 0.992], [end, 128, 0]], { judge_mode: mode }));
   const early = hold(1.2), full = hold(2);
   expect(early.notes[0].judgement.grade).not.toBe(full.notes[0].judgement.grade);
-  expect(replayTiming(early)).toEqual({ start: 0, end: 2, points: [{ time: 1, deltaMs: expect.closeTo(-8, 3) }] });
-  expect(replayTiming(full)).toEqual(replayTiming(early));
+  const head = { time: 1, deltaMs: expect.closeTo(-8, 3) };
+  expect(replayTiming(early)).toEqual({ start: 0, end: 2, points: [{ ...head, band: 'good' }] });
+  expect(replayTiming(full)).toEqual({ start: 0, end: 2, points: [{ ...head, band: 'critical' }] });
 });
 
 it('keeps a real zero and a star head but skips Touch, TouchHold, tracks, mines, misses and a recovered Hold', () => {
@@ -62,7 +63,7 @@ it('keeps a real zero and a star head but skips Touch, TouchHold, tracks, mines,
     [-0.5, 8, 1], [-0.5, 16, 1], [0, 128, 1], [0, 129, 1], [0.8, 130, 1],
   ]), '-0.5');
   expect(chart.notes.find(n => n.kind === 'hold')!.judgement).toMatchObject({ headGrade: 0, grade: 1 });
-  expect(replayTiming(chart)).toEqual({ start: -0.5, end: 1.5, points: [{ time: 0, deltaMs: 0 }] });
+  expect(replayTiming(chart)).toEqual({ start: -0.5, end: 1.5, points: [{ time: 0, deltaMs: 0, band: 'critical' }] });
 });
 
 it('only runs the secondary gate on mapped clicks, with the panel delay subtracted for sensors', () => {

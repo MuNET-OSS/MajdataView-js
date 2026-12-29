@@ -1,6 +1,7 @@
 import type { ReplayInputs, ReplayJudgement } from './replay';
 import { autoNote } from './autoNotes';
 import { judgeNotes } from './replayNotes';
+import { gradeBand } from './replayScore';
 import { autoSlide, judgeSlide } from './replaySlide';
 import { compileChart } from './simai.js';
 
@@ -24,8 +25,8 @@ export interface ReplayTiming {
   /** Chart seconds from the first note (or zero) to the last note's end. */
   start: number;
   end: number;
-  /** One point per judged Tap or Hold head. Negative errors are early. */
-  points: { time: number; deltaMs: number }[];
+  /** The error is from the head click. The band is the note's final result, including Hold coverage. */
+  points: { time: number; deltaMs: number; band: ReturnType<typeof gradeBand> }[];
 }
 
 export function replayTiming(chart: { notes: readonly { time: number; judgement: ReplayJudgement }[]; last: number }): ReplayTiming {
@@ -33,7 +34,9 @@ export function replayTiming(chart: { notes: readonly { time: number; judgement:
   let start = 0;
   for (const { time, judgement } of chart.notes) {
     start = Math.min(start, time);
-    if (judgement.deltaMs !== undefined) points.push({ time, deltaMs: judgement.deltaMs });
+    if (judgement.deltaMs !== undefined) {
+      points.push({ time, deltaMs: judgement.deltaMs, band: gradeBand(judgement.grade) });
+    }
   }
   return { start, end: chart.last, points };
 }

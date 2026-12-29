@@ -36,8 +36,14 @@ export const gradeNames = [
 export type JudgeInfo = Record<typeof gradeNames[number], number>;
 export type JudgeDetail = Record<typeof scoreCategories[number], JudgeInfo>;
 type Note = { kind: string; brk?: boolean };
-type GradeCounts = { critical: number; perfect: number; great: number; good: number; miss: number; dxScore: number };
+const bandsByRank = ['critical', 'perfect', 'perfect', 'great', 'great', 'great', 'good', 'miss'] as const;
+type GradeCounts = Record<typeof bandsByRank[number] | 'dxScore', number>;
 export type ReplayBreakdown = Record<typeof scoreCategories[number], GradeCounts>;
+
+/** Fast and Late share a result column. Miss and TooFast share the last one. */
+export function gradeBand(grade: number) {
+  return bandsByRank[Math.abs(grade - 7)];
+}
 
 // ObjectCounter classifies Break before the note kind. TouchHold belongs to Hold.
 export function scoreCategory(n: Note) {
@@ -50,13 +56,10 @@ export function scoreCategory(n: Note) {
 
 /** Group the fifteen grades into the five result columns. TooFast scores as a miss. */
 export function summarizeGrades(row: JudgeInfo): GradeCounts {
-  const critical = row.perfect;
-  const perfect = row.latePerfect2nd + row.latePerfect3rd + row.fastPerfect2nd + row.fastPerfect3rd;
-  const great = row.lateGreat + row.lateGreat2nd + row.lateGreat3rd + row.fastGreat + row.fastGreat2nd + row.fastGreat3rd;
-  return {
-    critical, perfect, great, good: row.lateGood + row.fastGood, miss: row.miss + row.tooFast,
-    dxScore: 3 * critical + 2 * perfect + great,
-  };
+  const counts = { critical: 0, perfect: 0, great: 0, good: 0, miss: 0, dxScore: 0 };
+  for (const [grade, name] of gradeNames.entries()) counts[gradeBand(grade)] += row[name];
+  counts.dxScore = 3 * counts.critical + 2 * counts.perfect + counts.great;
+  return counts;
 }
 
 /** Explain the DX score from the final simulated grades, independent of the uploaded play. */

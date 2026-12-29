@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { indexReplay } from '../../src/core/replay';
 import { withReplay } from '../../src/core/replayChart';
-import { createScoreAccumulator, displayedDeluxe, gameAccuracy, replayAccuracy, replayBreakdown } from '../../src/core/replayScore';
+import { createScoreAccumulator, displayedDeluxe, gameAccuracy, gradeBand, replayAccuracy, replayBreakdown } from '../../src/core/replayScore';
 import { gradeNames, scoreCategories, summarizeGrades } from '../../src/replay';
 import { compileChart } from '../../src/core/simai.js';
 import { scoreAt, scoreTimeline, upperBound } from '../../src/core/timeline.js';
 
 describe('replay scoring (MajdataPlay ObjectCounter)', () => {
+  it('groups Fast and Late into the same result bands for timing points and score totals', () => {
+    expect(gradeNames.map((_, grade) => gradeBand(grade))).toEqual([
+      'miss', 'good', 'great', 'great', 'great', 'perfect', 'perfect',
+      'critical', 'perfect', 'perfect', 'great', 'great', 'great', 'good', 'miss',
+    ]);
+  });
+
   it('preserves all fifteen named grades while grouping TouchHold and Break like the score counter', () => {
     const notes = Array.from({ length: 15 }, (_, grade) => ({ kind: 'tap', judgement: { grade } }));
     const { byType, detail } = replayBreakdown([
