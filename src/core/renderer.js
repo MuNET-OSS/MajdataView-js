@@ -14,7 +14,7 @@ import {
   displayIndex, gameFrameRate, hanabiTimeline, judgementTime, lowerBound, noteLoadOrder, upperBound, scoreTimeline, scoreAt,
 } from './timeline.js';
 import {
-  guideAlpha, guidePose, hiddenArrows, restoredArrows, slideFadeComplete, slideFadeIn, slideProgress,
+  guideAlpha, guideHiddenArrows, guidePose, hiddenArrows, restoredArrows, slideFadeComplete, slideFadeIn, slideProgress,
   slideResultAlpha, slideResultBrightness, slideResultPriority, slideResultTexture,
 } from './slideMotion.js';
 
@@ -400,8 +400,10 @@ export class Board {
     // Legacy atlases provide only one set of WiFi mine bars.
     const trackStyle = path.wifi && n.mine && n.brk && !this.skin.wifi_break_mine_0 ? '_mine' : style;
     const progress = slideProgress(n, time);
-    const first = hiddenArrows(n, time, progress);
-    const restored = first && restoredArrows(n, time, speed, gameFrameRate(this.chart), this.chart.replay?.frames);
+    const guided = this.chart?.slideErase === 'guide' && !this.chart.replay ? guideHiddenArrows(n, progress) : undefined;
+    const first = guided ?? hiddenArrows(n, time, progress);
+    const restored = guided === undefined && first
+      ? restoredArrows(n, time, speed, gameFrameRate(this.chart), this.chart.replay?.frames) : 0;
     const gap = first - restored;
     const glow = n.brk && slideFadeComplete(n, time);
     // Draw both visible ranges backwards so the first pass of a loop covers the second one.

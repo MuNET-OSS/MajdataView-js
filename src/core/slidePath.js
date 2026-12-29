@@ -142,5 +142,13 @@ function generatedTable(path) {
   const count = bars.length + 2 + Number(Boolean(path.conditional || path.roundedEnd));
   queue.push({ sensors: [nodes.at(-1).sensor], on: count, finish: count, skippable: true, last: true });
   if (queue.length <= 3) queue[queue.length - 2].skippable = false;
-  return { queues: [queue], slideConst };
+  // Generated areas can span very different numbers of arrows, especially
+  // across a transfer from an inner loop to the rim. Each arrow is also a
+  // guide pose, but endpoints and connecting joints are poses only.
+  let hidden = 0;
+  const hiddenByPose = stars.map((pose) => {
+    if (pose === bars[hidden]) hidden++;
+    return hidden;
+  });
+  return { queues: [queue], slideConst, hiddenByPose };
 }

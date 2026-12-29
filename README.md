@@ -74,6 +74,8 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 不传回放来源时使用自动预览。切换来源会停止当前播放并取消未完成的回放请求。没有上传 IO、数据损坏或版本不受支持时，播放器显示错误并调用 `onReplayError`，避免把无回放的场次显示成全 Perfect。HTTP 错误可通过 `ReplayRequestError.status` 区分，常见的有 400、404 和 500。
 
+自动预览中，动态生成判定区的 Slide 按引导星经过箭头的顺序消箭。内外圈切换时，判定区的疏密不会改变消箭速度。连接点只参与星星移动。预定义判定表、WiFi、地雷和实际回放仍按 Game 的事件消箭。这项显示调整不改变结算、音效或判定时间。
+
 ### 输入与判定
 
 [录制对象](src/core/playbackRecord.ts)统一放在 `playback_record` 下。整局只写一次 `version`，当前固定为 `1`。播放器直接读取原局的判定设置和帧，不接受旧的事件数组或二进制记录。可参考 [Unity 合成局的 SDK 请求片段](test/fixtures/replay/game-playback.json)。

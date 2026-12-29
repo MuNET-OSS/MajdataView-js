@@ -40,6 +40,57 @@ function slidePresses(fps: number) {
   return events;
 }
 
+function visibleBars(chart: ReturnType<typeof compileChart>, time: number) {
+  const note = chart.notes.find(n => n.kind === 'slide')!;
+  const target = { chart, skin: sprites, trails: layer(), stars: layer(), slideOk: layer() };
+  Board.prototype.slide.call(target, note, time, 10);
+  return target.trails.count;
+}
+
+describe('Chart preview slide erasure', () => {
+  const compile = (token: string) => compileChart({ inote_1: '(172){1},,{8}' + token + ',' }, 0);
+
+  it.each([60, 120, 240])('clears the inner loop and rim in step with the guide at %i Hz', fps => {
+    const raw = compile('1bp8<2b[8:28]');
+    const game = withAutoplay(raw, fps);
+    const preview = withAutoplay(raw, fps, 'guide');
+    const note = preview.notes.find(n => n.kind === 'slide')!;
+    const at = (p: number) => Math.ceil((note.travel + (note.end - note.travel) * p) * fps) / fps;
+    expect(note.slidePath.bars).toHaveLength(84);
+    expect(note.slidePath.stars).toHaveLength(87);
+    // The 16 sensor areas include runs of three arrows and runs of eight.
+    // Half the areas only cover 27 arrows. Half the guide covers 42.
+    expect(visibleBars(game, at(0.5))).toBe(84 - 27);
+    expect([0, 0.25, 0.5, 0.75, 1, 0.5, 0.25].map(p => visibleBars(preview, at(p))))
+      .toEqual([84, 63, 42, 21, 0, 42, 63]);
+    expect(preview.notes.map(n => n.judgement)).toEqual(game.notes.map(n => n.judgement));
+    // Pose 38 is the joint, not an extra arrow. Check both sides of it.
+    const pose = (i: number) => note.travel + (note.end - note.travel) * (i + 0.25) / 86;
+    expect([36, 37, 38, 39].map(i => visibleBars(preview, pose(i)))).toEqual([48, 47, 47, 46]);
+  });
+
+  it('keeps unplayed and partially played recordings on their own sensor events', () => {
+    const raw = compile('1p8<2[8:28]');
+    const empty = withReplay(raw, indexReplay([], 120));
+    const touched = withReplay(raw, indexReplay([
+      { time: 3.2, inputId: 0, state: 1 }, { time: 3.3, inputId: 0, state: 0 },
+    ], 120));
+    expect(visibleBars(empty, 6)).toBe(84);
+    expect(visibleBars(touched, 6)).toBe(80);
+    expect(visibleBars(touched, 3.1)).toBe(84);
+  });
+
+  it.each(['1-5[8:28]', '1w5[8:28]', '1-7-5[8:28]', '1p8<2[8:28]m', '1p8<2[0##0]'])(
+    'preserves Game events on predefined paths, mines and zero duration slides: %s', token => {
+      const raw = compile(token);
+      const game = withAutoplay(raw), preview = withAutoplay(raw, 60, 'guide');
+      for (const time of [2.85, 3, 4.5, 5.6, 7.5, 8]) {
+        expect(visibleBars(preview, time)).toBe(visibleBars(game, time));
+      }
+    },
+  );
+});
+
 describe('Game Play Mode frame traces', () => {
   it.each(frames)('$token at $fps Hz ($mode)', (ref) => {
     const { token, fps, mode } = ref;

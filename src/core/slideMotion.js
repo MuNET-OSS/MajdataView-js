@@ -112,6 +112,16 @@ function interpolateRotation(a, b, t) {
   return a + 2 * Math.atan2(t * Math.sin(delta / 2), 1 - t + t * dot);
 }
 
+const guidePoseIndex = (path, progress) => f32((path.stars.length - 1) * progress);
+
+// Only generated paths provide this lookup. Mines and zero-length slides
+// have their own clearance or timeout rules even in automatic preview.
+export function guideHiddenArrows(n, progress) {
+  const path = n.slidePath;
+  if (!path.hiddenByPose || n.mine || n.end <= n.travel) return;
+  return path.hiddenByPose[Math.floor(guidePoseIndex(path, progress))];
+}
+
 // SingleSlideBase moves by pose index, including the two endpoints and every
 // joint. The angular interpolation takes the shorter arc, as Quaternion.Slerp does.
 export function guidePose(path, progress, branch = 0) {
@@ -120,7 +130,7 @@ export function guidePose(path, progress, branch = 0) {
     return { x: a.x + (b.x - a.x) * progress, y: a.y + (b.y - a.y) * progress, angle: b.angle };
   }
   const poses = path.stars;
-  const position = f32((poses.length - 1) * progress);
+  const position = guidePoseIndex(path, progress);
   const index = Math.min(Math.floor(position), poses.length - 2);
   const t = position - index;
   const a = poses[index], b = poses[index + 1];

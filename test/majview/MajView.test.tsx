@@ -460,11 +460,13 @@ it('resamples autoplay in place without changing IO timing or enabling replay fe
   ));
   await show(60);
   const original = board.setChart.mock.lastCall![0];
+  expect(original.slideErase).toBe('guide');
   expect(original.notes[0].time).toBe(1.007);
   expect(original.notes[0].judgement.time).toBe(1);
   await show(120);
   const sampled = board.setChart.mock.lastCall![0];
   expect(sampled.autoplayFrameRate).toBe(120);
+  expect(sampled.slideErase).toBe('guide');
   expect(sampled.notes[0].time).toBe(1.007);
   expect(sampled.notes[0].judgement.time).toBe(119 / 120);
   expect(original.notes[0].judgement.time).toBe(1);
@@ -473,6 +475,7 @@ it('resamples autoplay in place without changing IO timing or enabling replay fe
   await show(120, replay);
   const actual = board.setChart.mock.lastCall![0];
   expect(actual.autoplayFrameRate).toBeUndefined();
+  expect(actual.slideErase).toBeUndefined();
   expect(actual.notes[0].judgement.time).toBeCloseTo(1.158, 6);
   expect(actual.notes[0].judgement.grade).toBe(0);
   await show(240, replay);

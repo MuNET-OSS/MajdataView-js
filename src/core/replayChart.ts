@@ -43,11 +43,13 @@ export function replayTiming(chart: { notes: readonly { time: number; judgement:
 
 // Autoplay shares the presentation and score timeline with replay. Keep the
 // chart's original start/end times for movement, beat markers and Answer.
-export function withAutoplay(chart: ReturnType<typeof compileChart>, fps = 60) {
+// 'guide' changes only the displayed arrows. The Game frame trace remains
+// available for judgement, feedback, and frame-by-frame comparisons.
+export function withAutoplay(chart: ReturnType<typeof compileChart>, fps = 60, slideErase: 'game' | 'guide' = 'game') {
   if (!Number.isFinite(fps) || fps < 1 || fps > 1000) fps = 60;
   const notes = chart.notes.map((n) => ({
     ...n,
     judgement: n.kind === 'slide' ? autoSlide(n, fps) : autoNote(n, fps),
   }));
-  return { ...chart, notes, autoplayFrameRate: fps };
+  return { ...chart, notes, autoplayFrameRate: fps, slideErase };
 }

@@ -723,7 +723,7 @@ function Player({
             if (!signal.aborted) failReplay(cause);
             return;
           }
-        } else compiled = withAutoplay(compiled, autoplayFrameRateRef.current);
+        } else compiled = withAutoplay(compiled, autoplayFrameRateRef.current, 'guide');
         mark('majview:chart-compiled');
         chartRef.current = compiled;
         const range = playbackRange(compiled, firstOffsetRef.current);
@@ -776,7 +776,7 @@ function Player({
     let compiled = current;
     try {
       if (textChanged) compiled = compileForView(chartText, level, allowEmptyChart, current.replay);
-      compiled = current.replay ? withReplay(compiled, current.replay) : withAutoplay(compiled, autoplayFrameRate);
+      compiled = current.replay ? withReplay(compiled, current.replay) : withAutoplay(compiled, autoplayFrameRate, 'guide');
       if (textChanged) setTextError(null);
     } catch (err) {
       // 只有谱面和自动判定都准备好后，才替换编辑器中正在播放的版本。
