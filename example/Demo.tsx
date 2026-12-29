@@ -77,7 +77,7 @@ export default function Demo() {
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm">
         <p className="text-slate-300">
           {song === sample && (showReplay ? '模拟回放中第 3 个音符早按，第 4 个漏按。' : '示例使用短节拍音。')}
-          {showReplay ? '蓝色为触区，黄色为外键。' : <>共 {range?.maxCombo ?? '—'} 个音符。</>}
+          {showReplay ? '触区按下时变暗，黄色圆环表示外键按下。' : <>共 {range?.maxCombo ?? '—'} 个音符。</>}
         </p>
         <button
           type="button"

@@ -21,8 +21,9 @@ export function heldAt(note, time) {
   return inSpan(result.held, time);
 }
 
-function inSpan(spans, time) {
-  const i = upperBound(spans, time, (span) => span.start) - 1;
+const spanStart = (span) => span.start;
+export function inSpan(spans, time) {
+  const i = upperBound(spans, time, spanStart) - 1;
   return i >= 0 && time < spans[i].end;
 }
 

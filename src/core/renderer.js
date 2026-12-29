@@ -2,12 +2,12 @@ import { NOTE_APPEAR_RATE, drawBreak, drawShine, variant } from './noteStyle.js'
 import { bindEachLines, drawLaneNote } from './laneMotion.js';
 import { createShineMesh, setSpriteFrame } from './spriteMaterial.js';
 import { buildTouchStacks, drawTouch, drawTouchBorders, TouchHoldBorders } from './touchMotion.js';
-import { Application, Assets, Container, Mesh, MeshGeometry, Rectangle, Sprite, Texture } from 'pixi.js';
+import { Application, Assets, Container, Mesh, MeshGeometry, Rectangle, Sprite, Texture, earcut } from 'pixi.js';
 import animations from './generated/effects.json' with { type: 'json' };
 import { sampleEffectSprite } from './effectSampling.js';
 import { addJudgeFallbacks } from './effects.js';
 import { createHanabiRays } from './hanabi.js';
-import { drawReplayInputs, replayFeedback } from './replayFeedback.js';
+import { drawReplayInputs, replayFeedback, sensorPolygons } from './replayFeedback.js';
 import { displayedDeluxe } from './replayScore';
 import { sensorPoint } from './geometry.js';
 import {
@@ -131,6 +131,24 @@ class Layer {
   }
 }
 
+// Triangulate each outline once. All lanes share the same five meshes,
+// independently of the loaded skin and the current replay.
+function createSensorLayer(parent) {
+  const textures = {}, geometries = {};
+  for (const [area, points] of Object.entries(sensorPolygons)) {
+    textures[area] = Texture.WHITE;
+    geometries[area] = new MeshGeometry({
+      positions: new Float32Array(points),
+      indices: new Uint32Array(earcut(points)),
+    });
+  }
+  const layer = new Layer(parent, textures, geometries);
+  layer.container.once('destroyed', () => {
+    for (const geometry of Object.values(geometries)) geometry.destroy();
+  });
+  return layer;
+}
+
 // 判定盘设计尺寸是 1080，再高的分辨率看不出区别
 const MAX_PIXELS = 1440;
 
@@ -163,7 +181,7 @@ export class Board {
   static async create(host, preference, skinBase, ui = {}) {
     const options = {
       backgroundAlpha: 0,
-      // 画的全是贴图，边缘靠贴图自带的透明过渡，不需要 MSAA；手机上省不少填充开销
+      // 音符边缘靠贴图自带的透明过渡，关闭 MSAA 可减少手机上的填充开销
       antialias: false,
       autoStart: false,
       width: 540,
@@ -265,6 +283,12 @@ export class Board {
     this.fires = hanabiTimeline(chart.notes);
     this.scores = scoreTimeline(chart.notes);
     this.feedback = chart.replay ? replayFeedback(chart.replay, chart.notes) : null;
+    if (this.feedback && !this.sensors) {
+      // Overlay the notes and effects, keeping the physical buttons on top.
+      this.sensors = createSensorLayer(this.root);
+      this.buttons = new Layer(this.root, this.skin);
+      this.layers.push(this.sensors, this.buttons);
+    }
     this.lastCount = -1;
   }
   /** 打开/关闭逐帧诊断（开发期用） */
@@ -313,7 +337,7 @@ export class Board {
       // SlideOK separates simultaneous labels into grade bands. Within a
       // band the stable sort keeps the same priority as the loaded slide.
       for (const e of results.sort(resultOrder)) this.slide(e.n, time, e.speed);
-      if (this.feedback && !this.hideNotes) drawReplayInputs(this.effects, this.feedback, time);
+      if (this.feedback && !this.hideNotes) drawReplayInputs(this, this.feedback, time);
       const count = upperBound(this.scores, time, (entry) => entry.time);
       const combo = this.scores[count - 1]?.score.combo ?? 0;
       if (this.combo) this.combo.hidden = !this.settings.Combo || combo === 0;

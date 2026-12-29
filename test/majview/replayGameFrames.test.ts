@@ -44,7 +44,7 @@ describe('full synthetic Game replay at 120 Hz', () => {
     let track = 0;
     const board = Object.assign(Object.create(Board.prototype), {
       visible: [], slideResults: [], layers: [], skin: {}, app: { render: noop },
-      summary, comboValue, base: layer, effects: layer, stars: layer, slideOk: layer,
+      summary, comboValue, base: layer, effects: layer, stars: layer, slideOk: layer, sensors: layer, buttons: layer,
       drawHanabi: noop, laneNote: noop, touch: noop,
       trails: { draw: () => { shown[track]++; } },
       slide(n: { slideOrder: number }, time: number, speed: number) {

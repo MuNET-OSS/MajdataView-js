@@ -82,7 +82,8 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 - 游戏在载入谱面时用 `spawn_leads` 记录各个非零谱面 HS 对应的入池提前量。同一帧有多次点击时，先释放的对象和后续复用的槽位会影响谁先处理点击。网页按实际提前量重建顺序，未提供时采用游戏默认值。`pool_capacities` 可覆盖 Tap、Hold、Touch、TouchHold 四个池的默认容量。`unfold_slides` 为真时保留未折叠的载入顺序。
 - 所有时间均为单精度秒。原局使用全谱的 `&first`，忽略编辑器预览的 `&first_N`。先将 `audio_offset_sec` 和 `&first` 相加，再按游戏顺序向谱面加偏移并减去 `display_offset_sec`。`judge_offset_sec` 已含显示补偿，传感器点击还要扣除 `touch_panel_offset_sec`。音频校正和谱面缓存已经体现在提交值里，网页无需重新分析歌曲。
 - `frames` 按判定顺序包含所有更新。`time` 是音乐时钟，允许负值和连续相同读数。`delta` 是游戏实际采用的帧时长。即使没有输入或音乐时钟没动，长按松开计时和滑轨延迟结算仍会使用这帧的 `delta`。
-- `records` 按从 0 开始的 `frame_index` 排列，同帧保留提交次序。`input_id` 为 0–32 的触区（蓝色）或 128–135 的外键（黄色）。`state` 为 0 表示松开，1 表示点击，2 表示仅处于按住状态。重复点击仍逐个判定，每区最后的状态供长按和滑轨使用。
+- `records` 按从 0 开始的 `frame_index` 排列，同帧保留提交次序。`input_id` 为 0–32 的触区或 128–135 的外键。`state` 为 0 表示松开，1 表示点击，2 表示仅处于按住状态。重复点击仍逐个判定，每区最后的状态供长按和滑轨使用。
+- 回放使用 MajdataPlay 的「亮暗」传感器网格。触区按下时变暗，松开时恢复。录制中的 C 区对应中心两半，两侧同步显示。外键按下时独立显示黄色圆环。
 - 判定先检查处理帧的时间窗与同键队列。`input_timestamp_judge` 开启且有 `press_time` 时使用映射后的按下时间。关闭或映射失败时回退到处理帧。按下时刻可以早于或晚于该帧，不能按它重新排序。
 - 播放、拖动和倍速只改变显示位置。回放时 `jump.kind = 'combo'` 按结算顺序定位。自动预览独立使用 `autoplayFrameRate`，默认 60 Hz。观看时的流速不改变原局的音符入池顺序。
 
