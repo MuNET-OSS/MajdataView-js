@@ -4,17 +4,13 @@ import {
   type OnlinePlayRecord, type ReplayInputs, type ReplayJudgement,
 } from '../src/core/replay';
 import { createHash } from 'node:crypto';
-import { replayBreakdown, scoreCategories as categories } from '../src/core/replayScore';
+import { gradeNames, replayBreakdown, scoreCategories as categories } from '../src/core/replayScore';
 import { compileReplay } from '../src/core/replayChart';
 import { readMaidata } from '../src/core/simai.js';
 import { scoreAt, scoreTimeline } from '../src/core/timeline.js';
 
 export { decodeReplay };
 
-const gradeNames = [
-  'miss', 'lateGood', 'lateGreat3rd', 'lateGreat2nd', 'lateGreat', 'latePerfect3rd', 'latePerfect2nd',
-  'perfect', 'fastPerfect2nd', 'fastPerfect3rd', 'fastGreat', 'fastGreat2nd', 'fastGreat3rd', 'fastGood', 'tooFast',
-] as const;
 interface Score {
   id: string;
   hasRecord: boolean;

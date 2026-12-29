@@ -3,6 +3,7 @@ import { defaultCover } from './skin';
 import type { MajViewProps } from './MajView';
 
 export { ReplayRequestError };
+export { gradeNames, scoreCategories, summarizeGrades, type JudgeDetail, type JudgeInfo, type ReplayBreakdown } from './core/replayScore';
 export type { OnlinePlayRecord, PlaybackFrame, PlaybackInput, PlaybackRandomMap, PlaybackRecord, PlaybackSettings, PlaybackSpawnLead, ReplayData } from './core/replay';
 
 interface ReplayChartOptions {

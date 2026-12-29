@@ -1,11 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { indexReplay } from '../../src/core/replay';
 import { withReplay } from '../../src/core/replayChart';
-import { createScoreAccumulator, displayedDeluxe, gameAccuracy, replayAccuracy } from '../../src/core/replayScore';
+import { createScoreAccumulator, displayedDeluxe, gameAccuracy, replayAccuracy, replayBreakdown } from '../../src/core/replayScore';
+import { gradeNames, scoreCategories, summarizeGrades } from '../../src/replay';
 import { compileChart } from '../../src/core/simai.js';
 import { scoreAt, scoreTimeline, upperBound } from '../../src/core/timeline.js';
 
 describe('replay scoring (MajdataPlay ObjectCounter)', () => {
+  it('preserves all fifteen named grades while grouping TouchHold and Break like the score counter', () => {
+    const notes = Array.from({ length: 15 }, (_, grade) => ({ kind: 'tap', judgement: { grade } }));
+    const { byType, detail } = replayBreakdown([
+      ...notes,
+      { kind: 'touchHold', judgement: { grade: 6 } },
+      { kind: 'slide', brk: true, judgement: { grade: 14 } },
+      { kind: 'touch', judgement: { grade: 10 } },
+    ]);
+    expect(Object.keys(detail)).toEqual(scoreCategories);
+    expect(Object.keys(detail.tap)).toEqual(gradeNames);
+    expect(Object.values(detail.tap)).toEqual(Array(15).fill(1));
+    expect(byType.tap).toEqual({ critical: 1, perfect: 4, great: 6, good: 2, miss: 2, dxScore: 17 });
+    expect(detail.hold.latePerfect2nd).toBe(1);
+    expect(detail.break.tooFast).toBe(1);
+    expect(detail.break.miss).toBe(0);
+    expect(detail.touch.fastGreat).toBe(1);
+    expect(Object.values(detail.slide).every(value => value === 0)).toBe(true);
+    for (const kind of scoreCategories) expect(summarizeGrades(detail[kind])).toEqual(byType[kind]);
+  });
+
   it.each([
     [0, 500], [1, 1000], [2, 1500], [3, 500],
   ])('weights ordinary category %i at every grade', (category, full) => {

@@ -582,6 +582,7 @@ it('reports the recorded frame count and preserves the timing rule across player
   expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
     dxScore: 1, dx: 80, classic: 80, comboState: 2, inputs: 1, frames: 801, inputTimestampJudge: false,
   }));
+  expect(result.mock.lastCall![0].detail.tap).toMatchObject({ lateGreat: 1, perfect: 0 });
   await show(valid, 240);
   expect(result).toHaveBeenCalledOnce();
   await show('&inote_1=', 120);
@@ -589,6 +590,7 @@ it('reports the recorded frame count and preserves the timing rule across player
   await show(valid.replace('1.012', '1.07'), 120);
   expect(textError).toHaveBeenLastCalledWith(null);
   expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 3, inputTimestampJudge: false }));
+  expect(result.mock.lastCall![0].detail.tap).toMatchObject({ lateGreat: 0, perfect: 1 });
   expect(request).toHaveBeenCalledOnce();
 });
 

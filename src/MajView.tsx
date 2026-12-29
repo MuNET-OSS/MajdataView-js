@@ -28,7 +28,7 @@ import { loadChartText } from './core/chartCache';
 import { VideoSync } from './core/videoSync';
 import { decodeReplay, loadReplay, replaySampling, type ReplayData, type ReplayInputs, type ReplaySampling } from './core/replay';
 import { withAutoplay, withReplay } from './core/replayChart';
-import { replayBreakdown, type ReplayBreakdown } from './core/replayScore';
+import { replayBreakdown, type JudgeDetail, type ReplayBreakdown } from './core/replayScore';
 import { clamp } from './core/geometry.js';
 import { loadSettings, saveSettings, type ViewSettings } from './core/settings';
 import MajViewSettings from './MajViewSettings';
@@ -131,6 +131,8 @@ export interface ReplayResult extends ReplaySampling {
   dxScore: number;
   comboState: number;
   byType: ReplayBreakdown;
+  /** Final counts for each note type, including separate Fast, Late and TooFast grades. */
+  detail: JudgeDetail;
 }
 
 export interface MajViewProps {
@@ -811,8 +813,8 @@ function Player({
   useEffect(() => {
     if (!chart?.replay || chartRef.current !== chart || !onReplayResultRef.current) return;
     const { deluxe, classic, dxScore, comboState } = scoreAt(scores, scores.length);
-    const { byType } = replayBreakdown(chart.notes);
-    onReplayResultRef.current({ dx: deluxe, classic, dxScore, comboState, byType, ...replaySampling(chart.replay) });
+    const { byType, detail } = replayBreakdown(chart.notes);
+    onReplayResultRef.current({ dx: deluxe, classic, dxScore, comboState, byType, detail, ...replaySampling(chart.replay) });
   }, [chart, scores]);
 
   // 进度条上方的谱面密度：按 Seek 条的范围切 64 根柱，和 MajdataPlay 的 ChartAnalyzer 一致

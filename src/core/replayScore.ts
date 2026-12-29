@@ -28,6 +28,13 @@ const POINTS = [
 ];
 
 export const scoreCategories = ['tap', 'hold', 'slide', 'touch', 'break'] as const;
+// JudgeGrade order, using the field names returned by the single-play API.
+export const gradeNames = [
+  'miss', 'lateGood', 'lateGreat3rd', 'lateGreat2nd', 'lateGreat', 'latePerfect3rd', 'latePerfect2nd',
+  'perfect', 'fastPerfect2nd', 'fastPerfect3rd', 'fastGreat', 'fastGreat2nd', 'fastGreat3rd', 'fastGood', 'tooFast',
+] as const;
+export type JudgeInfo = Record<typeof gradeNames[number], number>;
+export type JudgeDetail = Record<typeof scoreCategories[number], JudgeInfo>;
 type Note = { kind: string; brk?: boolean };
 type GradeCounts = { critical: number; perfect: number; great: number; good: number; miss: number; dxScore: number };
 export type ReplayBreakdown = Record<typeof scoreCategories[number], GradeCounts>;
@@ -41,24 +48,33 @@ export function scoreCategory(n: Note) {
   return 0;
 }
 
+/** Group the fifteen grades into the five result columns. TooFast scores as a miss. */
+export function summarizeGrades(row: JudgeInfo): GradeCounts {
+  const critical = row.perfect;
+  const perfect = row.latePerfect2nd + row.latePerfect3rd + row.fastPerfect2nd + row.fastPerfect3rd;
+  const great = row.lateGreat + row.lateGreat2nd + row.lateGreat3rd + row.fastGreat + row.fastGreat2nd + row.fastGreat3rd;
+  return {
+    critical, perfect, great, good: row.lateGood + row.fastGood, miss: row.miss + row.tooFast,
+    dxScore: 3 * critical + 2 * perfect + great,
+  };
+}
+
 /** Explain the DX score from the final simulated grades, independent of the uploaded play. */
 export function replayBreakdown(notes: readonly (Note & { judgement: { grade: number } })[]) {
-  const counts = scoreCategories.map(() => Array<number>(15).fill(0));
-  const grades = Array<number>(15).fill(0);
+  const counts = scoreCategories.map(() => Array<number>(gradeNames.length).fill(0));
+  const grades = Array<number>(gradeNames.length).fill(0);
   for (const n of notes) {
     const { grade } = n.judgement;
     counts[scoreCategory(n)][grade]++;
     grades[grade]++;
   }
   const byType = {} as ReplayBreakdown;
+  const detail = {} as JudgeDetail;
   for (const [i, category] of scoreCategories.entries()) {
-    const row = counts[i];
-    const critical = row[7], perfect = row[5] + row[6] + row[8] + row[9];
-    const great = row[2] + row[3] + row[4] + row[10] + row[11] + row[12];
-    byType[category] = { critical, perfect, great, good: row[1] + row[13], miss: row[0] + row[14],
-      dxScore: 3 * critical + 2 * perfect + great };
+    detail[category] = Object.fromEntries(gradeNames.map((name, j) => [name, counts[i][j]])) as JudgeInfo;
+    byType[category] = summarizeGrades(detail[category]);
   }
-  return { counts, grades, byType };
+  return { counts, grades, byType, detail };
 }
 
 /** 按结算顺序每个音符调用一次。地雷躲开或踩中也按最终等级计分。 */

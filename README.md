@@ -89,7 +89,9 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 ### 仅凭谱面和输入重算
 
-判定器只接收原谱、难度和本局录制。`onReplayResult` 返回整局的 `dx`、`classic`、`dxScore`、`comboState`、各类音符的 `byType` 统计，以及原始帧数 `frames`、输入数 `inputs` 和取时模式 `inputTimestampJudge`。结果独立于播放位置。上传成绩和统计只用于最后核对。
+判定器只接收原谱、难度和本局录制。`onReplayResult` 返回整局的 `dx`、`classic`、`dxScore`、`comboState`、各类音符的 `byType` 统计与 15 档判定明细 `detail`，以及原始帧数 `frames`、输入数 `inputs` 和取时模式 `inputTimestampJudge`。结果独立于播放位置。上传成绩和统计只用于最后核对。
+
+`@majdata/majview/replay` 导出 `scoreCategories`、`gradeNames` 和 `summarizeGrades`，可在不加载渲染器的情况下汇总同格式的判定数据。比如 `summarizeGrades(result.detail.tap)` 返回和 `result.byType.tap` 相同的五档数量与 DX 分数。`detail` 中的 `perfect` 对应 Critical Perfect，`tooFast` 在汇总时计入 Miss。
 
 以下命令读取本地谱面和带 `playback_record` 的 JSON，无需 API、音频或成绩 ID。`--level` 是从 0 开始的难度编号。
 
