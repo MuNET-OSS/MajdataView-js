@@ -581,6 +581,7 @@ it('reports the recorded frame count and preserves the timing rule across player
   expect(board.setChart.mock.lastCall![2]).toBe(true);
   expect(result).toHaveBeenLastCalledWith(expect.objectContaining({
     dxScore: 1, dx: 80, classic: 80, comboState: 2, inputs: 1, frames: 801, inputTimestampJudge: false,
+    timing: { start: 0, end: Math.fround(1.012), points: [{ time: Math.fround(1.012), deltaMs: expect.closeTo(58, 3) }] },
   }));
   expect(result.mock.lastCall![0].detail.tap).toMatchObject({ lateGreat: 1, perfect: 0 });
   await show(valid, 240);
@@ -591,6 +592,7 @@ it('reports the recorded frame count and preserves the timing rule across player
   expect(textError).toHaveBeenLastCalledWith(null);
   expect(result).toHaveBeenLastCalledWith(expect.objectContaining({ dxScore: 3, inputTimestampJudge: false }));
   expect(result.mock.lastCall![0].detail.tap).toMatchObject({ lateGreat: 0, perfect: 1 });
+  expect(result.mock.lastCall![0].timing.points).toEqual([{ time: Math.fround(1.07), deltaMs: 0 }]);
   expect(request).toHaveBeenCalledOnce();
 });
 

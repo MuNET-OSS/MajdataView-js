@@ -78,15 +78,17 @@ function deadline(n: Note) {
   return n.time + (touch(n) ? 18 : 9) * FRAME;
 }
 
-function headGrade(n: Note, diff: number) {
-  const error = Math.abs(gameMilliseconds(diff));
+function judgeHead(n: Note, diff: number) {
+  const deltaMs = gameMilliseconds(diff);
+  const error = Math.abs(deltaMs);
   const bands = touch(n) ? TOUCH_BANDS : TAP_BANDS;
   let rank = 0;
   if (touch(n) || !n.ex) {
     while (rank < bands.length && error > bands[rank]) rank++;
   }
   const grade = 7 + (diff < 0 ? rank : -rank);
-  return n.mine ? (grade >= 7 ? 14 : 0) : grade;
+  if (n.mine) return { grade: grade >= 7 ? 14 : 0 };
+  return touch(n) ? { grade } : { grade, deltaMs };
 }
 
 function headGroups(notes: readonly Note[]) {
@@ -122,12 +124,12 @@ function judgeHeads(notes: readonly Note[], inputs: ReplayInputs) {
       }
       if (at < f32(target - early) || (touch(n) && gameMilliseconds(diff) < -TOUCH_BANDS[0])) return false;
       queue.pop();
-      const grade = headGrade(n, diff);
-      hits.set(n, { time, grade });
+      const hit = judgeHead(n, diff);
+      hits.set(n, { time, ...hit });
       const group = groups.get(n);
       if (group && ++group.hits > group.members.length / 2) {
         // The press crossing the strict majority supplies the remaining heads' grade.
-        for (const other of group.members) if (!hits.has(other)) hits.set(other, { time, grade });
+        for (const other of group.members) if (!hits.has(other)) hits.set(other, { time, grade: hit.grade });
       }
       return true;
     }
@@ -243,7 +245,7 @@ function judgeHold(n: Note, head: ReplayJudgement, spans: ReplayPress[]): Replay
     for (const span of held) covered += Math.max(0, Math.min(span.end, to) - Math.max(span.start, from));
     grade = holdGrade(head.grade, head.time < n.time, covered / (to - from) + EPS);
   }
-  return { time: Math.max(n.end, head.time), grade, headTime: head.time, headGrade: head.grade, held };
+  return { ...head, time: Math.max(n.end, head.time), grade, headTime: head.time, headGrade: head.grade, held };
 }
 
 function judgeHoldMine(n: Note, head: ReplayJudgement, inputs: ReplayInputs): ReplayJudgement {
@@ -269,7 +271,7 @@ function judgeHoldMine(n: Note, head: ReplayJudgement, inputs: ReplayInputs): Re
   return { time, grade, headTime: head.time, headGrade: head.grade, held };
 }
 
-type FrameHead = { time: number; frameIndex?: number; grade: number; fast: boolean; direct: boolean };
+type FrameHead = { time: number; frameIndex?: number; grade: number; deltaMs?: number; fast: boolean; direct: boolean };
 type BodyGroup = { size: number; pressed: number };
 const gameFrames = (count: number) => f32(count * f32(FRAME));
 
@@ -432,11 +434,11 @@ function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, clock: R
             click = frame.click(button(n), from, to) ?? frame.click(zone, from, to);
           }
           if (click !== undefined) {
-            const grade = headGrade(n, f32(click - target)), fast = click < target;
-            head = { time, grade, fast, direct: true };
+            const hit = judgeHead(n, f32(click - target));
+            head = { time, ...hit, fast: click < target, direct: true };
             if (group && ++group.hits * 2 > group.members.length) {
-              group.grade = grade;
-              group.fast = fast;
+              group.grade = head.grade;
+              group.fast = head.fast;
               frame.wake();
             }
           }
@@ -449,6 +451,8 @@ function judgeSampled<T extends Note>(notes: T[], inputs: ReplayInputs, clock: R
       }
       const result: ReplayJudgement | undefined = body ? body(frame, head) : head && { time, grade: head.grade };
       if (!result) return false;
+      // Report the click used by the head, even when a release changes the final Hold grade.
+      if (head?.deltaMs !== undefined) result.deltaMs = head.deltaMs;
       if (inputs.frames) {
         result.frameIndex = frame.index;
         if (body) result.headFrameIndex = head?.frameIndex;

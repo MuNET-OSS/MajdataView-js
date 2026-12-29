@@ -1,4 +1,4 @@
-import type { ReplayInputs } from './replay';
+import type { ReplayInputs, ReplayJudgement } from './replay';
 import { autoNote } from './autoNotes';
 import { judgeNotes } from './replayNotes';
 import { autoSlide, judgeSlide } from './replaySlide';
@@ -18,6 +18,24 @@ export function withReplay(chart: ReturnType<typeof compileChart>, replay: Repla
     judgement: n.kind === 'slide' ? judgeSlide(n, replay) : results.get(n)!,
   }));
   return { ...chart, notes, replay };
+}
+
+export interface ReplayTiming {
+  /** Chart seconds from the first note (or zero) to the last note's end. */
+  start: number;
+  end: number;
+  /** One point per judged Tap or Hold head. Negative errors are early. */
+  points: { time: number; deltaMs: number }[];
+}
+
+export function replayTiming(chart: { notes: readonly { time: number; judgement: ReplayJudgement }[]; last: number }): ReplayTiming {
+  const points: ReplayTiming['points'] = [];
+  let start = 0;
+  for (const { time, judgement } of chart.notes) {
+    start = Math.min(start, time);
+    if (judgement.deltaMs !== undefined) points.push({ time, deltaMs: judgement.deltaMs });
+  }
+  return { start, end: chart.last, points };
 }
 
 // Autoplay shares the presentation and score timeline with replay. Keep the

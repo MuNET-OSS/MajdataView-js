@@ -49,6 +49,8 @@ export interface ReplayJudgement {
   time: number;
   /** MajdataPlay JudgeGrade, from Miss (0) through Perfect (7) to TooFast (14). */
   grade: number;
+  /** Signed Tap or Hold head error after input and judge offsets. No click means no sample. */
+  deltaMs?: number;
   /** Order of ReportResult inside the sampled note pool, for simultaneous hits. */
   order?: number;
   frameIndex?: number;

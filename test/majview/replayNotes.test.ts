@@ -60,7 +60,7 @@ describe('Game head judgment on IORecorder timestamps', () => {
       for (const frames of [1, 2, 3, 4, 5, 6, 9]) {
         const time = direction * frames / 60;
         const grade = 7 - direction * Math.min(frames - 1, 6);
-        expect(play([tap(1, 0)], down(128, time))).toEqual([{ time, grade }]);
+        expect(play([tap(1, 0)], down(128, time))).toEqual([{ time, grade, deltaMs: expect.closeTo(time * 1000, 3) }]);
       }
       expect(play([tap()], down(0, 1 + 0.151 * direction))).toEqual([{ time: 1.15, grade: 0 }]);
     }
@@ -87,9 +87,9 @@ describe('Game head judgment on IORecorder timestamps', () => {
     const [star, path, ex, missed] = notes;
     const results = judgeNotes(notes, indexReplay([down(0, -0.3), down(129, 0.38)]));
     expect(results.size).toBe(3);
-    expect(results.get(star)).toEqual({ time: -0.3, grade: 10 });
+    expect(results.get(star)).toEqual({ time: -0.3, grade: 10, deltaMs: expect.closeTo(-50, 3) });
     expect(results.has(path)).toBe(false);
-    expect(results.get(ex)).toEqual({ time: 0.38, grade: 7 });
+    expect(results.get(ex)).toEqual({ time: 0.38, grade: 7, deltaMs: expect.closeTo(130, 3) });
     expect(results.get(missed)).toEqual({ time: 0.9, grade: 0 });
   });
 
@@ -139,8 +139,8 @@ describe('Game head judgment on IORecorder timestamps', () => {
   it('respects lane FIFO and release / re-press pairs within one millisecond', () => {
     const notes = [tap(1, 1.1), tap(), tap(1, 1.2)];
     const [second, first, third] = play(notes, down(0, 1.1), up(0, 1.1), down(0, 1.1));
-    expect(first).toEqual({ time: 1.1, grade: 1 });
-    expect(second).toEqual({ time: 1.1, grade: 7 });
+    expect(first).toEqual({ time: 1.1, grade: 1, deltaMs: expect.closeTo(100, 3) });
+    expect(second).toEqual({ time: 1.1, grade: 7, deltaMs: 0 });
     expect(third.grade).toBe(0);
     expect(play([tap(), tap(1, 1.2)], down(0, 1.2)).map((j) => j.grade)).toEqual([0, 7]);
   });
@@ -215,7 +215,7 @@ describe('Modern hold body and tail', () => {
     const [result] = play([hold()], down(128), down(0, 1.2), up(128, 1.3), up(0, 1.4),
       down(128, 1.4 + 2 / 60), up(128, 1.6), down(0, 1.7));
     expect(result).toEqual({
-      time: 2.3, grade: 6, headTime: 1, headGrade: 7,
+      time: 2.3, grade: 6, headTime: 1, headGrade: 7, deltaMs: 0,
       held: [{ start: 1, end: 1.6 }, { start: 1.7, end: 2.3 }],
     });
   });
