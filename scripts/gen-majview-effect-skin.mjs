@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Pack Game judgment and slide sprites from the local MajdataPlay checkout.
-//   node scripts/gen-majview-effect-skin.mjs ../MajdataPlay/Assets
+//   node scripts/gen-majview-effect-skin.mjs ../MajdataPlay/Assets [skin-directory]
 // Only this optional maintenance script needs sharp (tested with 0.35.6).
 // It can be installed outside this workspace and resolved via NODE_PATH.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,10 +12,16 @@ import { packNoteRings } from './pack-note-rings.mjs';
 const sharp = createRequire(import.meta.url)('sharp');
 const skin = fileURLToPath(new URL('../skin/', import.meta.url));
 const assets = resolve(process.argv[2] ?? '../MajdataPlay/Assets');
-const source = join(assets, 'StreamingAssets/Skins/default');
+const source = resolve(process.argv[3] ?? join(assets, 'StreamingAssets/Skins/default'));
 const atlasPath = join(skin, 'atlas.json');
 const atlas = JSON.parse(readFileSync(atlasPath, 'utf8'));
-const page = atlas.sprites.judge_text_perfect?.[0] ?? atlas.pages;
+// The largest effect is packed first. Smaller labels can move to a later sheet.
+const firstPage = atlas.sprites.feedback_circle?.[0] ?? atlas.pages;
+const oldPages = atlas.pages;
+// Drop optional states (e.g. Fast Perfect) left by the previous skin.
+for (const [key, [page]] of Object.entries(atlas.sprites)) {
+  if (page >= firstPage) delete atlas.sprites[key];
+}
 const images = [];
 const aliases = [];
 
@@ -27,9 +33,7 @@ async function include(directory, match, names = {}) {
     const key = names[name] ?? name;
     const { data, info: { width, height } } = await sharp(join(directory, file))
       .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-    // The default hold and hold_on textures currently match. Keep the two
-    // skin keys independent so a future skin can supply distinct states.
-    delete atlas.sprites[key];
+    // Some skins reuse the idle Hold for the pressed state, others draw a glow.
     const duplicate = images.find((item) => item.width === width && item.height === height && data.equals(item.data));
     if (duplicate) {
       aliases.push([key, duplicate.key]);
@@ -55,7 +59,7 @@ await include(join(source, 'SlideSkins'), /^slide(?:_each|_break)?$/);
 await include(join(source, 'StarSkins'), /^star(?:_break|_each|_ex)?(?:_double)?$/);
 await include(join(source, 'JudgeTextSkins'), /^judge_text_(?:perfect|great|good|miss|break_\d+(?:_shine)?)$/);
 await include(join(source, 'SlideOKSkins'), /^(?:just|miss|toofast)_(?:str|curv|wifi)_/);
-await include(join(source, 'HoldSkins'), /^hold(?:_(?:break|each))?(?:_on)?$|^hold_(?:off|ex)$/);
+await include(join(source, 'HoldSkins'), /^hold(?:_(?:break|each))?(?:_on)?$|^hold_(?:off|ex|(?:break_)?mine_on)$/);
 await include(join(source, 'TapSkins'), /^tap(?:_each|_break|_ex)?$/);
 await include(join(source, 'TouchSkins'), /^(?:touch|touch_each|touch_point(?:_each)?|touch_just|touch_border_[23](?:_each)?)$/, {
   touch: 'touch_01', touch_each: 'toucheach_01',
@@ -71,38 +75,47 @@ await include(join(assets, 'Sprites/Game/EffectSprites'), /^(?:Hex|Star)(?:_Gree
 });
 
 // First-fit rows, a transparent one-pixel margin on each side, just like the base atlas.
-const width = 2048;
-let height = 0;
+const pageSize = 2048;
+const heights = [0];
 const rows = [];
 for (const item of images.sort((a, b) => b.h - a.h)) {
   const { w, h, key, l, t } = item;
-  let row = rows.find((r) => r.x + w + 1 <= width);
+  if (w + 2 > pageSize || h + 2 > pageSize) throw Error('Sprite exceeds one atlas page: ' + key);
+  let row = rows.find((r) => r.x + w + 1 <= pageSize);
   if (!row) {
-    row = { x: 1, y: height + 1 };
+    if (heights.at(-1) + h + 2 > pageSize) heights.push(0);
+    const sheet = heights.length - 1;
+    row = { page: firstPage + sheet, x: 1, y: heights[sheet] + 1 };
     rows.push(row);
-    height += h + 2;
+    heights[sheet] += h + 2;
   }
-  if (w + 2 > width || height > 2048) throw Error('The effect sprites exceed one page');
-  atlas.sprites[key] = [page, row.x, row.y, w, h, item.width, item.height, l, t];
+  atlas.sprites[key] = [row.page, row.x, row.y, w, h, item.width, item.height, l, t];
   row.x += w + 2;
 }
-const pixels = Buffer.alloc(width * height * 4);
+const sheets = heights.map(height => Buffer.alloc(pageSize * height * 4));
 for (const [key, original] of aliases) atlas.sprites[key] = atlas.sprites[original];
 for (const { key, data, width: srcWidth, w, h, l, t } of images) {
-  const [, x, y] = atlas.sprites[key];
+  const [page, x, y] = atlas.sprites[key];
+  const pixels = sheets[page - firstPage];
   for (let j = 0; j < h; j++) {
     const offset = ((t + j) * srcWidth + l) * 4;
-    data.copy(pixels, ((y + j) * width + x) * 4, offset, offset + w * 4);
+    data.copy(pixels, ((y + j) * pageSize + x) * 4, offset, offset + w * 4);
   }
 }
-atlas.pages = Math.max(atlas.pages, page + 1);
-await sharp(pixels, { raw: { width, height, channels: 4 } })
-  .webp({ lossless: true }).toFile(join(skin, 'atlas-' + page + '.webp'));
-// The 33 WiFi images occupy full, untrimmed slots on the original pages.
+atlas.pages = firstPage + sheets.length;
+// Validate the fixed-size WiFi and outline slots before replacing the packed sheets.
+const output = new Map();
+for (const [index, pixels] of sheets.entries()) {
+  const file = join(skin, 'atlas-' + (firstPage + index) + '.webp');
+  output.set(file, await sharp(pixels, { raw: { width: pageSize, height: heights[index], channels: 4 } })
+    .webp({ lossless: true }).toBuffer());
+}
+// The WiFi images occupy full, untrimmed slots on the original pages.
 // Replace those slots in place to avoid a second copy of a large texture set.
 const wifi = new Map();
 for (const [name, [index, x, y, w, h, ow, oh]] of Object.entries(atlas.sprites)) {
-  if (!/^wifi_(?:each_|break_)?\d+$/.test(name)) continue;
+  if (!/^wifi_(?:each_|break_|mine_)?\d+$/.test(name)) continue;
+  if (name.startsWith('wifi_mine_') && !existsSync(join(source, 'WifiSkins', name + '.png'))) continue;
   if (w !== ow || h !== oh) throw Error('Unexpected trimmed WiFi sprite: ' + name);
   if (!wifi.has(index)) wifi.set(index, []);
   wifi.get(index).push({ name, x, y, w, h });
@@ -118,8 +131,10 @@ for (const [index, sprites] of wifi) {
       image.data.copy(data, ((y + j) * info.width + x) * 4, j * w * 4, (j + 1) * w * 4);
     }
   }
-  await sharp(data, { raw: info }).webp({ lossless: true }).toFile(file);
+  output.set(file, await sharp(data, { raw: info }).webp({ lossless: true }).toBuffer());
 }
 await packNoteRings(sharp, skin, source, atlas);
+for (const [file, data] of output) writeFileSync(file, data);
 writeFileSync(atlasPath, JSON.stringify(atlas) + '\n');
-console.log(`Packed ${images.length} Game sprites and ${aliases.length} aliases in atlas-${page}.webp (${width}x${height})`);
+for (let i = atlas.pages; i < oldPages; i++) rmSync(join(skin, 'atlas-' + i + '.webp'), { force: true });
+console.log(`Packed ${images.length} Game sprites and ${aliases.length} aliases on ${sheets.length} effect page(s)`);

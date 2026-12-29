@@ -163,6 +163,8 @@ node scripts/gen-majview-effects.mjs ../MajdataPlay/Assets
 node scripts/gen-majview-effect-skin.mjs ../MajdataPlay/Assets
 ```
 
+指定第二个参数可从本地 MajdataPlay 皮肤目录重打音符和判定图集，例如 `node scripts/gen-majview-effect-skin.mjs ../MajdataPlay/Assets ~/Documents/default`。该目录包含 `TapSkins`、`HoldSkins`、`SlideOKSkins` 等子目录。外圈优先使用 `outline.png`，缺少时使用 `outline2.png`。击中特效仍取自第一个参数指定的 Game 资源。脚本按需生成多页无损 WebP，保留原有背景、音效和字体。运行时只需部署打包后的 `skin/`，修改源图后需重新打包。
+
 核对 `src/core/generated/{paths,slideTables,effects}.json` 和 `skin/atlas*` 后一起提交。部署更新时也要同步整个 `skin/` 目录，包含新增的判定与绝赞滑条音效。旧自定义皮肤缺少判定字时使用文字兜底。
 
 解析器移植自 MajSimai 3.0.1。日常测试不需要 .NET。重新录制参考数据时使用 .NET 10 SDK 运行 `pnpm simai:golden`，并检查 [测试样本](test/fixtures/simai/README.md) 的变化。
