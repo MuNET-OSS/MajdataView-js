@@ -161,9 +161,11 @@ describe('Game judgment effects', () => {
   });
 
   it('keeps the original hold width across state changes and handles a late short hold head', () => {
-    for (const key of ['hold', 'hold_each', 'hold_break'] as const) {
+    for (const key of ['hold', 'hold_each', 'hold_break', 'hold_mine', 'hold_break_mine'] as const) {
+      const pressed = atlas.sprites[`${key}_on`];
       expect(atlas.sprites[key].slice(5, 7)).toEqual([122, 200]);
-      expect(atlas.sprites[key + '_on' as keyof typeof atlas.sprites]).toEqual(atlas.sprites[key]);
+      expect(pressed.slice(5, 7)).toEqual(atlas.sprites[key].slice(5, 7));
+      expect(pressed).not.toEqual(atlas.sprites[key]);
     }
     const short = { ...tap, kind: 'hold', end: 1.02, judgement: { time: 1.15, grade: 0, held: [] } };
     const [end, ...calls] = render(short, 1.14).notes.draw.mock.calls;
