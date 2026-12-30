@@ -68,21 +68,42 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 | 回放来源（从高到低） | 参数 |
 | --- | --- |
-| 宿主已经拿到数据 | `replay` 接受 `OnlinePlayRecord`、事件数组、含 `records` 的对象或每条 6 字节的毫秒格式 `Uint8Array` / `ArrayBuffer`。相同回放请复用同一个对象。 |
-| 宿主提供地址 | `replayUrl` 返回上述 JSON，或以 `application/octet-stream` 返回 6 字节毫秒格式。 |
+| 宿主已经拿到数据 | `replay` 接受包含 `playback_record` 的 `ReplayData` 或带单次 ID 的 `OnlinePlayRecord`。相同回放请复用同一个对象。 |
+| 宿主提供地址 | `replayUrl` 返回同样的 JSON。 |
 | mmfcapi 单次游玩 | `playRecordId` 为 24 位十六进制 ObjectId。`replayApiBase` 默认为 `/api`。 |
 
 不传回放来源时使用自动预览。切换来源会停止当前播放并取消未完成的回放请求。没有上传 IO、数据损坏或版本不受支持时，播放器显示错误并调用 `onReplayError`，避免把无回放的场次显示成全 Perfect。HTTP 错误可通过 `ReplayRequestError.status` 区分，常见的有 400、404 和 500。
 
+自动预览中，普通 Slide、连接 Slide 和 Slide Code 在引导星经过每个箭头时逐个消箭。连接点只参与星星移动。WiFi、地雷和成绩回放仍按 Game 的事件消箭。这项显示调整不改变结算、音效或判定时间。
+
 ### 输入与判定
 
-- 按 MajdataPlay `IORecorder` v1 解释事件。音乐开始为零，预备时间可为负。mmfcapi 当前的 6 字节记录返回 `timestampMs`，旧版 11 字节记录返回 `timestampTicks`（每秒 10,000,000 tick）。View 按 JSON 字段名换算，也支持早期以 ticks 返回的 6 字节记录。`X-Record-Size` 只表示存储格式。缺少单位标记且被服务端按毫秒读取的历史数据无法自动纠正。
-- `state` 为 1 表示按下，为 0 表示松开。蓝色标记显示 33 个触区（A、B、合并的 C、D、E），黄色标记显示 8 个外键（128–135）。同一时刻允许松开后重新按下。功能键不判音符。
-- 播放、暂停、拖动、倍速和跳转共用媒体时钟。回放时 `jump.kind = 'combo'` 按第几个结算的音符定位，漏按后显示的连击数会重置。Answer 跟随谱面，判定音、长条持续音和消箭跟随输入。
-- 默认按事件时间判定，长条按连续按压区间估计覆盖率。Tap 可以使用同一时刻的第二次按下，Slide 只检查此时最终的触区状态。
-- 未传回放时，自动预览默认按 Game 的 60 Hz 更新顺序结算。可传 `autoplayFrameRate={120}` 对照其他帧率。Tap、Star、Touch 从目标前约 16.67 ms 开始检查自动判定，Slide 消完箭后保留终点引导星至下一次更新。谱面时间、音频节拍和编辑器刻度保持原值。
-- 已知 Game 更新频率时可传 `replayFrameRate={120}`，或在示例页切换「判定采样」。支持 1 到 1000 Hz，包含 59.94 等小数。以音乐起点为第 0 帧，按 Game 顺序采样输入、处理长条宽容期、消箭和延迟结算。切换采样复用原输入和当前播放位置，不改变倍速。
-- 回放只含输入。播放器使用桌面默认 Modern 判定、未镜像、无额外判定偏移、外键与触区分开计算。原机帧时序、自动音频校准、旋转和其他玩家设置未一并上传，指定更新频率时也可能与原成绩有差异。
+[录制对象](src/core/playbackRecord.ts)统一放在 `playback_record` 下。整局只写一次 `version`，当前固定为 `1`。播放器直接读取原局的判定设置和帧，不接受旧的事件数组或二进制记录。可参考 [Unity 合成局的 SDK 请求片段](test/fixtures/replay/game-playback.json)。
+
+- `settings` 记录判定模式、镜像、旋转、滑轨规则、外键触区映射和实际偏移。随机模式的 `random_maps` 从指定的谱面时点起生效。谱面先镜像再旋转，随机滑轨按起点的位移整体旋转。
+- 游戏在载入谱面时用 `spawn_leads` 记录各个非零谱面 HS 对应的入池提前量。同一帧有多次点击时，先释放的对象和后续复用的槽位会影响谁先处理点击。网页按实际提前量重建顺序，未提供时采用游戏默认值。`pool_capacities` 可覆盖 Tap、Hold、Touch、TouchHold 四个池的默认容量。`unfold_slides` 为真时保留未折叠的载入顺序。
+- 所有时间均为单精度秒。原局使用全谱的 `&first`，忽略编辑器预览的 `&first_N`。先将 `audio_offset_sec` 和 `&first` 相加，再按游戏顺序向谱面加偏移并减去 `display_offset_sec`。`judge_offset_sec` 已含显示补偿，传感器点击还要扣除 `touch_panel_offset_sec`。音频校正和谱面缓存已经体现在提交值里，网页无需重新分析歌曲。
+- `frames` 按判定顺序包含所有更新。`time` 是音乐时钟，允许负值和连续相同读数。`delta` 是游戏实际采用的帧时长。即使没有输入或音乐时钟没动，长按松开计时和滑轨延迟结算仍会使用这帧的 `delta`。
+- `records` 按从 0 开始的 `frame_index` 排列，同帧保留提交次序。`input_id` 为 0–32 的触区或 128–135 的外键。`state` 为 0 表示松开，1 表示点击，2 表示仅处于按住状态。重复点击仍逐个判定，每区最后的状态供长按和滑轨使用。
+- 回放使用 MajdataPlay 的「亮暗」传感器网格。触区按下时变暗，松开时恢复。录制中的 C 区对应中心两半，两侧同步显示。外键按下时独立显示黄色圆环。
+- 判定先检查处理帧的时间窗与同键队列。`input_timestamp_judge` 开启且有 `press_time` 时使用映射后的按下时间。关闭或映射失败时回退到处理帧。按下时刻可以早于或晚于该帧，不能按它重新排序。
+- 播放、拖动和倍速只改变显示位置。回放时 `jump.kind = 'combo'` 按结算顺序定位。自动预览独立使用 `autoplayFrameRate`，默认 60 Hz。观看时的流速不改变原局的音符入池顺序。
+
+### 仅凭谱面和输入重算
+
+判定器只接收原谱、难度和本局录制。`onReplayResult` 返回整局的 `dx`、`classic`、`dxScore`、`comboState`、各类音符的 `byType` 统计与 15 档判定明细 `detail`，以及原始帧数 `frames`、输入数 `inputs` 和取时模式 `inputTimestampJudge`。结果独立于播放位置。上传成绩和统计只用于最后核对。
+
+`timing` 提供谱面时间范围 `start`、`end`（秒，包含零点）和逐点误差 `points`。每个点的 `time` 是音符起点的谱面时间（秒），`deltaMs` 是判定所用点击时间减去判定目标时间（毫秒，早为负、晚为正），`band` 是该音符在 `byType` 中的最终判定档位。只记录实际命中的 Tap（含独立判定的星星头）和 Hold 头判。长按覆盖率和松手判定可改变 `band`，不改变头判误差。Touch、TouchHold、Slide 路径、地雷和漏按的头判均不产生点。
+
+`@majdata/majview/replay` 导出 `scoreCategories`、`gradeNames` 和 `summarizeGrades`，可在不加载渲染器的情况下汇总同格式的判定数据。比如 `summarizeGrades(result.detail.tap)` 返回和 `result.byType.tap` 相同的五档数量与 DX 分数。`detail` 中的 `perfect` 对应 Critical Perfect，`tooFast` 在汇总时计入 Miss。
+
+以下命令读取本地谱面和带 `playback_record` 的 JSON，无需 API、音频或成绩 ID。`--level` 是从 0 开始的难度编号。
+
+```sh
+pnpm replay:check --chart maidata.txt --level 4 --record record.json --trace local.json
+```
+
+在 MajdataPlay 的 Play Mode 测试中设置 `MAJ_EXPORT_PLAYBACK_FIXTURE=1` 并运行 `PlaybackRecordingTests`。保存测试输出中 `PLAYBACK_INPUT` 后的 JSON，将 `PLAYBACK_FUMEN` 后的内容写入 `&inote_5=` 并设 `&first=0`。这个三音符样本在相同 65 帧中分别用按下时间和处理帧判定，DX 分数为 9 和 7。对应的[网页回归测试](test/majview/recordedFrames.test.ts)还覆盖同帧重复点击、空帧与长按计时。
 
 ### 整场核对
 
@@ -90,14 +111,17 @@ export async function preparePlay(playRecordId: string, signal: AbortSignal) {
 
 ```sh
 pnpm replay:check "$PLAY_ID"
-pnpm replay:check "$PLAY_ID" --api http://localhost:34613/api --fps 120 --trace view.json
-pnpm replay:check "$PLAY_ID" --fps 120 --record record.json --reference game.json
+pnpm replay:check "$PLAY_ID" --strict
+pnpm replay:check "$PLAY_ID" --api http://localhost:34613/api --trace view.json
+pnpm replay:check "$PLAY_ID" --record record.json --reference game.json
 ```
 
+- `--strict` 要求 `exactScoreMatched`、`detailMatched` 都为 true。两个整数、两种双精度达成率和五类音符的 75 个分档必须逐项相等。缺少分档的旧成绩会显示 `detailMatched: null`。
+- 线上与离线调用同一个纯输入重算函数。线上模式在重算后校验难度哈希、成绩和判定分布。`byType` 显示五种音符各自的判定数量和 DX 分数。
 - `--record` 接受已保存的同场 `/record` JSON，成绩和谱面仍从服务端获取。`--trace` 新建一份逐音符结果，省略玩家资料、游玩 ID 和原始输入。
 - `scoreMatched` 核对单次成绩的 `dxScore`、`comboState` 与两种达成率。达成率容差为 0.00000001 个百分点。`comboState` 表示未全连、FC、FC+、AP 或 AP+。末尾连击、最大连击和 0–14 档判定数量由 View 重算。
 - 服务端没有逐音符结算数据。提供独立的 `--reference` 后，`comparison` 才会逐项核对判定、长条头判、结算时间、消箭、连击和 DX 分数。时间容差为 20 微秒，`first` 是第一个不一致的谱面音符下标，从 0 开始。退出码 0 表示所选检查通过，1 表示有差异或编谱警告，2 表示读取或参数错误。
-- 参考格式见 [Game 120 Hz 样本](test/fixtures/replay/game-120.json)。该样本使用 [示例的合成输入](example/replay.ts) 和隔离运行的 MajdataPlay C# 判定与计分代码，难度哈希为测试占位值。`notes` 按编谱顺序排列，每项的 `time` 是结算秒，`combo` 和 `dxScore` 是该次结算后的累计值。`slideProgress` 记录每次消箭的秒数和累计隐藏数量。
+- 参考格式见 [Game 120 Hz 样本](test/fixtures/replay/game-120.json)。该样本使用 [示例的合成输入](example/replay.ts) 和隔离运行的 MajdataPlay C# 判定与计分代码，难度哈希由 MajSimai 3.0.1 对示例谱面计算。`notes` 按编谱顺序排列，每项的 `time` 是结算秒，新导出的 `frameIndex` 为结算帧号，`combo` 和 `dxScore` 是该次结算后的累计值。`slideProgress` 记录每次消箭的秒数和累计隐藏数量。
 
 ### 离线逐帧回归
 
@@ -117,7 +141,7 @@ pnpm replay:check "$PLAY_ID" --fps 120 --record record.json --reference game.jso
 | `@majdata/majview` | 默认或具名导出 MajView，另有 MajViewProps、ChartMark、MarkRange、MajViewHost 等 |
 | `@majdata/majview/simai` | readMaidata、parseChart、compileChart |
 | `@majdata/majview/chart-cache` | loadChartText，和播放器共享最近 8 份谱面请求，取消单个调用不会中断其他调用 |
-| `@majdata/majview/replay` | resolveReplayChart、ReplayRequestError 和 GameIORecord、OnlinePlayRecord、ReplayData 类型 |
+| `@majdata/majview/replay` | resolveReplayChart、ReplayRequestError 和 PlaybackRecord、PlaybackSettings、PlaybackFrame、PlaybackInput、PlaybackRandomMap、OnlinePlayRecord、ReplayData 类型 |
 | `@majdata/majview/skin` | preloadSkin、defaultCover、skinDirectory 和 DEFAULT_SKIN_BASE |
 
 - `level` 从 0 开始。提供 `chartText` 时优先使用文本，修改文本热更新谱面和打击音。更改难度或音频地址会重新准备播放。谱面编译后会在空闲时预加载音频，首次出声应由用户点击触发。
@@ -128,7 +152,7 @@ pnpm replay:check "$PLAY_ID" --fps 120 --record record.json --reference game.jso
 
 ## 维护
 
-Game 的普通 Slide、连段和 Slide Code 在编谱时生成箭头、引导星轨迹和判定区。WiFi 保留预制件的变换。判定字、击中动画、按压光环和烟花按 Game 动画曲线采样，在运行时按谱面时间插值。参考版本为 MajdataPlay `72f365c26` 的 Game 与默认皮肤、`f64c41217` 的 IORecorder，以及 mmfcapi `ee57bd1`。单次成绩详情使用顶层 `id` 和 `hasRecord`，回放响应包含 `play_record_id` 和 `records`。
+Game 的普通 Slide、连段和 Slide Code 在编谱时生成箭头、引导星轨迹和判定区。WiFi 保留预制件的变换。判定字、击中动画、按压光环和烟花按 Game 动画曲线采样，在运行时按谱面时间插值。录制和判定参照 MajdataPlay `4d4d4e34c`，单局接口参照 mmfcapi `37fa789`。单次成绩详情使用顶层 `id` 和 `hasRecord`，回放响应包含 `play_record_id` 和 `playback_record`。
 
 以下命令从本地 MajdataPlay 重新生成数据，日常构建无需 Unity 或生成依赖。换用其他目录时替换 `../MajdataPlay/Assets`。第一条命令也可用 `MAJDATAPLAY_SLIDES` 指定预制件目录。
 
@@ -138,6 +162,8 @@ node scripts/gen-majview-effects.mjs ../MajdataPlay/Assets
 # 仅重打图集时需要 sharp 0.35.6，可通过 NODE_PATH 指向单独安装它的 node_modules
 node scripts/gen-majview-effect-skin.mjs ../MajdataPlay/Assets
 ```
+
+指定第二个参数可从本地 MajdataPlay 皮肤目录重打音符和判定图集，例如 `node scripts/gen-majview-effect-skin.mjs ../MajdataPlay/Assets ~/Documents/default`。该目录包含 `TapSkins`、`HoldSkins`、`SlideOKSkins` 等子目录。外圈优先使用 `outline.png`，缺少时使用 `outline2.png`。击中特效仍取自第一个参数指定的 Game 资源。脚本按需生成多页无损 WebP，保留原有背景、音效和字体。运行时只需部署打包后的 `skin/`，修改源图后需重新打包。
 
 核对 `src/core/generated/{paths,slideTables,effects}.json` 和 `skin/atlas*` 后一起提交。部署更新时也要同步整个 `skin/` 目录，包含新增的判定与绝赞滑条音效。旧自定义皮肤缺少判定字时使用文字兜底。
 

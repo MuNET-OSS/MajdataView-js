@@ -1,8 +1,8 @@
-import type { GameIORecord } from '../src';
+import type { PlaybackInput, ReplayData } from '../src';
 
 export const chart = '&title=MajView\n&first=2.5\n&inote_1=(120){4}1,2b,3,4,5h[2:1],,,Cf,1-5[2:1],,,,3w7[2:1],,,,Ch[2:1],,,8b,';
 
-// Synthetic IORecorder v1 trace. Lane 3 is early and lane 4 is missed.
+// Synthetic gameplay input. Lane 3 is early and lane 4 is missed.
 const contacts = [
   [128, 2500, 2570], [129, 3000, 3080], [2, 3440, 3540],
   [132, 4500, 5480], [16, 6010, 6110],
@@ -17,7 +17,23 @@ const contacts = [
   [16, 10500, 11470], [135, 12120, 12200],
 ];
 
-export const replay: GameIORecord[] = contacts.flatMap(([inputId, start, end]) => [
-  { version: 1, inputId, state: 1, timestampMs: start },
-  { version: 1, inputId, state: 0, timestampMs: end },
-]).sort((a, b) => a.timestampMs - b.timestampMs);
+// Build the frame sequence before handing the example to the real player.
+// Contact times are milliseconds on this synthetic device, never on the wire.
+export function recordContacts(contacts: number[][], end: number, rate = 120): ReplayData {
+  const frames = Array.from({ length: end * rate + 1 }, (_, i) => ({ time: i / rate, delta: 1 / rate }));
+  const records = contacts.flatMap(([input_id, start, stop]): PlaybackInput[] => [
+    { frame_index: Math.ceil(start * rate / 1000), input_id, state: 1, press_time: start / 1000 },
+    { frame_index: Math.ceil(stop * rate / 1000), input_id, state: 0 },
+  ]).sort((a, b) => a.frame_index - b.frame_index);
+  return { playback_record: {
+    version: 1,
+    settings: {
+      audio_offset_sec: 0, display_offset_sec: 0, judge_offset_sec: 0, touch_panel_offset_sec: 0,
+      input_timestamp_judge: true, judge_mode: 'modern', mirror: 'off', rotation: 0,
+      slide_skipping: true, subdivide_slide_judge_grade: false, button_ring_for_touch: false,
+    },
+    frames, records,
+  } };
+}
+
+export const replay = recordContacts(contacts, 13);

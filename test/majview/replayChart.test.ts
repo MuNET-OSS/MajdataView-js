@@ -77,3 +77,10 @@ it('reports a missing reverse proxy without exposing the host HTML as a JSON err
   })));
   await expect(resolveReplayChart(id)).rejects.toThrow('反向代理');
 });
+
+it('does not forward submitted scores or judgment counts into player props', async () => {
+  const submitted = { ...score, detail: { tap: { perfect: 10 } }, judge_style: 0, dxScore: 30 };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(submitted)).mockResolvedValueOnce(Response.json(info))
+    .mockResolvedValueOnce(Response.json(score)).mockResolvedValueOnce(Response.json(info)));
+  expect(await resolveReplayChart(id)).toEqual(await resolveReplayChart(id));
+});

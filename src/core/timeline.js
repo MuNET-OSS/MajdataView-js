@@ -1,4 +1,4 @@
-import { createScoreAccumulator, replayAccuracy } from './replayScore';
+import { createScoreAccumulator, gameAccuracy, scoreCategory } from './replayScore';
 import { firstSample, gameNoteTime } from './replay';
 import { bindHoldEffects } from './holdMotion.js';
 
@@ -32,8 +32,9 @@ const hit = (grade = 7) => grade > 0 && grade < 14;
 
 // NoteLoader creates ordinary notes first, followed by a block of stars
 // per folded track. Input queues, EachLine bindings and depth share this order.
-const headGroup = (n) => n.kind === 'star' || n.slideHead ? 1 + (n.slideOrder ?? 0) : 0;
-export const noteLoadOrder = (a, b) => a.time - b.time || headGroup(a) - headGroup(b);
+const headGroup = (n) => !n.unfolded && (n.kind === 'star' || n.slideHead) ? 1 + (n.slideOrder ?? 0) : 0;
+export const noteLoadOrder = (a, b) =>
+  (a.pointIndex ?? a.time) - (b.pointIndex ?? b.time) || headGroup(a) - headGroup(b);
 
 // Leave room for the longest Break and Hanabi clips, even on a late replay judgement.
 const EFFECT_DURATION = 48 / 60;
@@ -64,35 +65,35 @@ export function chartStart(chart) {
 
 export function soundEvents(chart) {
   const raw = [];
-  const add = (time, name, length = 0) => raw.push({ time, name, length });
+  const add = (time, name, frame, length = 0) => raw.push({ time, name, frame, length });
   for (const time of clockTimes(chart)) add(time, 'clock');
   // Answer follows the chart. The player's feedback follows the recorded inputs,
   // including early hits, interrupted TouchHolds and failed slides.
-  const tap = (time, grade, note) => {
+  const tap = (time, grade, frame, note) => {
     if (!hit(grade)) return;
     if (note?.brk) {
-      if (grade === 7) add(time, 'break');
-      add(time, 'judge_break');
-    } else if (note?.ex) add(time, 'judge_ex');
+      if (grade === 7) add(time, 'break', frame);
+      add(time, 'judge_break', frame);
+    } else if (note?.ex) add(time, 'judge_ex', frame);
     else {
       const rank = Math.abs(grade - 7);
-      add(time, rank === 6 ? 'tap_good' : rank >= 3 ? 'tap_great' : 'judge');
+      add(time, rank === 6 ? 'tap_good' : rank >= 3 ? 'tap_great' : 'judge', frame);
     }
   };
   for (const n of chart.notes) {
     const result = n.judgement;
     const grade = result?.grade ?? 7;
-    const time = judgementTime(n);
+    const time = judgementTime(n), frame = result?.frameIndex;
     if (n.mine) {
-      if (!hit(grade) && n.kind !== 'slide') add(time, 'tap_miss');
+      if (!hit(grade) && n.kind !== 'slide') add(time, 'tap_miss', frame);
       continue;
     }
     if (n.kind === 'slide') {
       const start = result ? result.slideStart : n.travel;
-      if (start != null) add(start, n.brk ? 'slide_break_start' : 'slide');
+      if (start != null) add(start, n.brk ? 'slide_break_start' : 'slide', result?.slideStartFrameIndex);
       if (n.brk && grade === 7) {
-        add(time, 'slide_break_slide');
-        add(time, 'break');
+        add(time, 'slide_break_slide', frame);
+        add(time, 'break', frame);
       }
       continue;
     }
@@ -104,41 +105,44 @@ export function soundEvents(chart) {
       if (chart.autoplayFrameRate && result) {
         // Enable autoplay plays a separate head sound. The visual firework
         // still belongs to End, and the riser starts on the next body check.
-        tap(result.headTime, result.headGrade, n);
-        if (n.firework && hit(result.headGrade)) add(result.headTime, 'hanabi');
+        tap(result.headTime, result.headGrade, result.headFrameIndex, n);
+        if (n.firework && hit(result.headGrade)) add(result.headTime, 'hanabi', result.headFrameIndex);
         const start = result.riserStart;
-        if (start != null && start < time) add(start, 'touchHold_riser', time - start);
+        if (start != null && start < time) add(start, 'touchHold_riser', result?.headFrameIndex, time - start);
       } else {
         // TouchHoldDrop.BodyCheck keeps requesting the riser after a successful
         // head until End(). Only a recovered miss depends on the held spans.
         if ((!result && long) || (result?.headGrade != null && hit(result.headGrade))) {
           const start = result?.headTime ?? n.time;
-          if (time > start) add(start, 'touchHold_riser', time - start);
+          if (time > start) add(start, 'touchHold_riser', result?.headFrameIndex, time - start);
         } else if (result) {
           for (const span of result.held ?? []) {
-            if (span.end > span.start) add(span.start, 'touchHold_riser', span.end - span.start);
+            if (span.end > span.start) add(span.start, 'touchHold_riser', undefined, span.end - span.start);
           }
         }
       }
-      tap(time, grade);
+      tap(time, grade, frame);
     } else if (n.kind === 'touch' && !n.brk) {
-      if (hit(grade)) add(time, 'touch');
+      if (hit(grade)) add(time, 'touch', frame);
     } else if (n.kind === 'hold') {
-      tap(result?.headTime ?? n.time, result?.headGrade ?? grade, n);
+      tap(result?.headTime ?? n.time, result?.headGrade ?? grade, result?.headFrameIndex, n);
       // Even a sub-frame Hold can end on a later update than its head.
-      if (long || result) tap(time, grade);
-    } else tap(time, grade, n);
-    if (n.firework && hit(grade) && n.kind.startsWith('touch')) add(time, 'hanabi');
+      if (long || result) tap(time, grade, frame);
+    } else tap(time, grade, frame, n);
+    if (n.firework && hit(grade) && n.kind.startsWith('touch')) add(time, 'hanabi', frame);
   }
-  raw.sort((a, b) => a.time - b.time);
+  raw.sort((a, b) => a.time - b.time || (a.frame ?? -1) - (b.frame ?? -1));
   const events = [];
   const last = new Map();
   const fps = gameFrameRate(chart);
-  for (const e of raw) {
-    const previous = last.get(e.name);
+  for (const { frame, ...e } of raw) {
+    const prior = last.get(e.name);
+    const previous = prior?.event;
+    // NoteAudioManager clears its one-shot requests every update, even
+    // when the music clock did not advance or several frames fit in 1/60 s.
     const sampled = fps && e.name !== 'answer' && e.name !== 'clock';
-    const sameUpdate = previous && (sampled
-      ? Math.round(e.time * fps) === Math.round(previous.time * fps)
+    const sameUpdate = previous && (frame != null ? frame === prior.frame
+      : sampled ? Math.round(e.time * fps) === Math.round(previous.time * fps)
       : e.time - previous.time < FRAME);
     if (sameUpdate || (previous?.length > 0 && e.time < previous.time + previous.length)) {
       // 只有持续音（touchhold 的 riser）要把长度延到后一个的结尾；一次性的音效 length 是 0（播完为止），
@@ -146,9 +150,8 @@ export function soundEvents(chart) {
       if (previous.length > 0) previous.length = Math.max(previous.length, e.time + e.length - previous.time);
       continue;
     }
-    const event = { ...e };
-    events.push(event);
-    last.set(e.name, event);
+    events.push(e);
+    last.set(e.name, { frame, event: e });
   }
   return events;
 }
@@ -196,18 +199,27 @@ export function noteSpeed(setting) {
 export const touchDuration = (speed) =>
   f32(f32(3.209385682) * f32(f32(speed) ** f32(-0.9549621752)));
 
-// The replay contains no scroll settings. Use NoteLoader's desktop defaults
-// for admission and ordering, independent of the current display speed.
+// The loader records the resulting lead once per chart HS. Any omitted
+// categories use Game's defaults, independent of the viewer's scroll speed.
 const appearRate = f32(0.265);
 const scaledDistance = f32(f32(1 - f32(appearRate * f32(1.225))) + f32(f32(4.8) * appearRate));
 const defaultScroll = noteSpeed(7.5);
 export function replayAppearance(n) {
-  const speed = Math.abs(f32(n.speed ?? 1));
-  const lead = n.kind.startsWith('touch') ? touchDuration(7.5 * speed)
-    : f32(scaledDistance / f32(f32(defaultScroll * speed) * appearRate));
-  // Only pooled notes use the 150 ms minimum. At the default fade offset
-  // AddSlideToQueue's appearance always precedes its fade-in.
-  return f32(gameNoteTime(n) - (n.kind === 'slide' ? lead : Math.max(lead, f32(0.15))));
+  const hs = f32(n.speed ?? 1);
+  if (hs === 0) return -Infinity;
+  const lead = n.spawnLead;
+  const time = gameNoteTime(n);
+  if (n.kind.startsWith('touch')) {
+    const duration = lead?.touch_sec ?? touchDuration(7.5 * Math.abs(hs));
+    return duration === 0 ? -Infinity : f32(time - Math.max(duration, f32(0.15)));
+  }
+  const speed = f32(defaultScroll * hs);
+  const ring = lead?.ring_sec ?? f32(scaledDistance / f32(Math.abs(speed) * appearRate));
+  const path = n.kind === 'slide';
+  const appear = f32(time - (path ? ring : Math.max(ring, f32(0.15))));
+  if (!path && n.kind !== 'star' && !n.slideHead) return appear;
+  const fade = f32(time - (lead?.slide_sec ?? f32(f32(3.926913) / speed)));
+  return Math.min(appear, path ? Math.max(fade, -5) : fade);
 }
 
 // HoldDrop.OnUpdate keeps the body between two distances, in 1080px disc units where the
@@ -277,9 +289,9 @@ export function displayIndex(notes, settings, fps, autoplay = false) {
       const head = n.judgement?.headTime ?? n.time + (n.mine ? 3 / 60 : 0);
       const time = autoplay && fps && !n.mine ? (Math.round(head * fps) + 1) / fps : head;
       if (time <= judgementTime(n))
-        resets.push({ time, slot, pool, order, until: n.mine ? time : judgementTime(n) });
+        resets.push({ time, frame: n.judgement?.headFrameIndex, slot, pool, order, until: n.mine ? time : judgementTime(n) });
     }
-    resets.push({ time: judgementTime(n), slot, pool, order, entry });
+    resets.push({ time: judgementTime(n), frame: n.judgement?.frameIndex, slot, pool, order, entry });
   }
   const effects = new Map(), texts = new Map(), holdUntil = new Map();
   for (const { time, slot, entry, until } of resets.sort(reportOrder)) {
@@ -310,7 +322,7 @@ export function displayIndex(notes, settings, fps, autoplay = false) {
 // All firework notes trigger the same scene object, including simultaneous hits.
 export function hanabiTimeline(notes) {
   return notes.filter((n) => n.firework && hit(n.judgement?.grade) && (n.kind === 'touch' || n.kind === 'touchHold'))
-    .map((n, i) => ({ n, time: judgementTime(n), pool: updateOrder[n.kind], order: n.judgement?.order ?? i }))
+    .map((n, i) => ({ n, time: judgementTime(n), frame: n.judgement?.frameIndex, pool: updateOrder[n.kind], order: n.judgement?.order ?? i }))
     .sort(reportOrder)
     .map(({ n, time }) => ({ time, area: n.area, lane: n.lane }));
 }
@@ -318,8 +330,10 @@ export function hanabiTimeline(notes) {
 // NoteManager.OnPreUpdate visits pools in this order. In particular a break star
 // uses the tap pool and TouchHold resolves after Touch despite counting as Hold.
 const updateOrder = { tap: 0, star: 0, hold: 1, slide: 2, touch: 3, touchHold: 4 };
-const reportOrder = (a, b) => a.time - b.time || a.pool - b.pool
+const reportOrder = (a, b) => a.time - b.time || (a.frame ?? 0) - (b.frame ?? 0) || a.pool - b.pool
   || (a.appear ?? 0) - (b.appear ?? 0) || a.order - b.order;
+
+export { scoreCategory };
 
 // Each entry stores a prefix count, so backwards seeks cost only a binary search.
 export function scoreTimeline(notes) {
@@ -329,21 +343,14 @@ export function scoreTimeline(notes) {
     .map((n, index) => ({
       index,
       time: judgementTime(n),
+      frame: n.judgement?.frameIndex,
       pool: updateOrder[n.kind],
       // SlideUpdater keeps a stable sort by the unquantized appearance
       // time. A folded path reports Multiple copies in one call.
       appear: n.kind === 'slide' ? replayAppearance(n) : 0,
       order: n.judgement?.order ?? n.slideOrder ?? index,
       grade: n.judgement?.grade ?? 7,
-      category: n.brk
-        ? 4
-        : n.kind === 'hold' || n.kind === 'touchHold'
-          ? 1
-          : n.kind === 'slide'
-            ? 2
-            : n.kind === 'touch'
-              ? 3
-              : 0,
+      category: scoreCategory(n),
     }))
     .sort(reportOrder)
     .map((entry) => {
@@ -362,6 +369,6 @@ export function scoreAt(entries, index) {
     maxCombo: score?.maxCombo ?? 0,
     comboState: score?.comboState ?? 0,
     dxScore: score?.dxScore ?? 0,
-    ...replayAccuracy(score, totals),
+    ...gameAccuracy(score, totals),
   };
 }

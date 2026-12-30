@@ -21,13 +21,14 @@ import MajViewAnalyzer from './MajViewAnalyzer';
 import { buildWaveform } from './core/visualizer.js';
 import MajViewVisualizer, { type SpectrumAnalysis, type VisualizerHandle } from './MajViewVisualizer';
 import { AURORA_DEFAULTS, downsample } from './core/spectrum.js';
-import { scoreTimeline, upperBound } from './core/timeline.js';
+import { scoreAt, scoreTimeline, upperBound } from './core/timeline.js';
 import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, ARROW_SEEK_SEC, ARROW_STEP_SEC, BRIGHT_DRAG_PX, KEY_FAST_RATE, LONG_PRESS_MS, SCRUB_SLOP_PX, TAP_SLOP_PX, VERTICAL_SLOP_PX, VOLUME_DRAG_PX, seekTarget } from './core/gestures.js';
 import { createPerf, perfForced } from './core/perf.js';
 import { loadChartText } from './core/chartCache';
 import { VideoSync } from './core/videoSync';
-import { decodeReplay, indexReplay, loadReplay, type ReplayData, type ReplayInputs } from './core/replay';
-import { withAutoplay, withReplay } from './core/replayChart';
+import { decodeReplay, loadReplay, replaySampling, type ReplayData, type ReplayInputs, type ReplaySampling } from './core/replay';
+import { replayTiming, withAutoplay, withReplay, type ReplayTiming } from './core/replayChart';
+import { replayBreakdown, type JudgeDetail, type ReplayBreakdown } from './core/replayScore';
 import { clamp } from './core/geometry.js';
 import { loadSettings, saveSettings, type ViewSettings } from './core/settings';
 import MajViewSettings from './MajViewSettings';
@@ -101,10 +102,10 @@ function formatClock(seconds: number) {
 const EMPTY_CHART: Chart = { notes: [], warnings: [], firstBpm: 120, last: 0, commaTimings: [] };
 
 /** 允许空难度时，难度字段为空就直接用空谱面，不当成错误 */
-function compileForView(text: string, level: number, allowEmpty: boolean): Chart {
+function compileForView(text: string, level: number, allowEmpty: boolean, inputs?: ReplayInputs): Chart {
   const fields = readMaidata(text) as Record<string, string>;
   if (allowEmpty && !(fields[`inote_${level + 1}`] ?? '').trim()) return EMPTY_CHART;
-  const chart = compileChart(fields, level);
+  const chart = compileChart(fields, level, inputs?.settings);
   // The lenient parser can temporarily produce Infinity while the user is
   // entering a BPM or a duration. Reject it before either sampler takes over.
   for (const n of chart.notes) {
@@ -124,6 +125,17 @@ export interface MarkRange {
   maxCombo: number;
 }
 
+export interface ReplayResult extends ReplaySampling {
+  dx: number;
+  classic: number;
+  dxScore: number;
+  comboState: number;
+  byType: ReplayBreakdown;
+  /** Final counts for each note type, including separate Fast, Late and TooFast grades. */
+  detail: JudgeDetail;
+  timing: ReplayTiming;
+}
+
 export interface MajViewProps {
   /** 皮肤、背景与音效的目录，默认 /majview/skin/。 */
   skinBase?: string;
@@ -138,16 +150,16 @@ export interface MajViewProps {
    * 之后的每次变化只重编译并热换谱面，不重载音频、不跳播放位置。
    */
   chartText?: string;
-  /** mmfcapi 的输入记录或 6 字节格式的二进制数据。传入后优先于 replayUrl。 */
+  /** 包含 playback_record 的原局帧和输入。传入后优先于 replayUrl。 */
   replay?: ReplayData | null;
   /** 单次游玩的 ObjectId。未提供 replay 或 replayUrl 时从 mmfcapi 加载。 */
   playRecordId?: string | null;
   /** mmfcapi 的接口根路径，默认 /api。MajdataNet 反代可传 /api3/api。 */
   replayApiBase?: string;
-  /** 宿主提供的回放地址，返回 JSON 或 application/octet-stream。 */
+  /** 宿主提供的回放地址，返回与单次游玩接口相同的 JSON。 */
   replayUrl?: string;
-  /** 按指定的 Game 更新频率（Hz）重算回放。省略时使用输入事件时间，与播放倍速无关。 */
-  replayFrameRate?: number;
+  /** 重新计算结束后返回整局成绩，与当前播放位置无关。 */
+  onReplayResult?: (result: ReplayResult) => void;
   /** 自动预览按 Game 更新帧结算，默认 60 Hz。传入回放时忽略此项。 */
   autoplayFrameRate?: number;
   /** 回放不存在或下载、解析失败时触发。不会自动切换为全 Perfect 预览。 */
@@ -237,7 +249,8 @@ export default function MajView(props: MajViewProps) {
 
 function Player({
   chartUrl, chartText, trackUrl, videoUrl, title, artist, level, cover, onCoverError: onCoverErrorProp,
-  replay, replayUrl, playRecordId, replayApiBase, replayFrameRate, autoplayFrameRate = 60, onReplayError,
+  replay, replayUrl, playRecordId, replayApiBase,
+  autoplayFrameRate = 60, onReplayError, onReplayResult,
   skinBase, settingsKey, mediaSession = true, active = true, jump, onMarkRange, onTime,
   settingsOpen: settingsOpenProp, onSettingsOpenChange, controlsHost, settingsHost, seekTo, command,
   onPlayingChange, showControls = true, showTimeline = false, timelineHost, showAnalyzer = false,
@@ -281,13 +294,14 @@ function Player({
   chartTextRef.current = chartText;
   const onReplayErrorRef = useRef(onReplayError);
   onReplayErrorRef.current = onReplayError;
-  const replayFrameRateRef = useRef(replayFrameRate);
-  replayFrameRateRef.current = replayFrameRate;
+  const onReplayResultRef = useRef(onReplayResult);
+  onReplayResultRef.current = onReplayResult;
   const autoplayFrameRateRef = useRef(autoplayFrameRate);
   autoplayFrameRateRef.current = autoplayFrameRate;
   const playRequest = useMemo(() => playRecordId == null ? null
     : { playRecordId, apiBase: replayApiBase }, [playRecordId, replayApiBase]);
   const replayRequest = replay == null ? replayUrl ?? playRequest : null;
+  const onlineReplay = !!playRequest && replayRequest === playRequest;
   /** 每帧上报时间给页面；走 ref 免得 frame() 的依赖里多一项 */
   const onTimeRef = useRef(onTime);
   onTimeRef.current = onTime;
@@ -347,8 +361,6 @@ function Player({
   controlsShownRef.current = controlsShown;
   // 鼠标单击播放/暂停要等一小会儿，确认不是双击（双击是切全屏）
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const arrowHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const arrowFastRef = useRef(false);
 
   const [boardReady, setBoardReady] = useState(false);
   const [coverSrc, setCoverSrc] = useState(cover);
@@ -696,17 +708,25 @@ function Player({
         const text = chartTextRef.current ?? (chartUrl ? await loadChartText(chartUrl, signal) : '');
         if (signal.aborted) return;
         mark('majview:chart-response');
-        let compiled = compileForView(text, level, allowEmptyChart);
+        let inputs: ReplayInputs | undefined;
         if (replay != null || replayRequest != null) {
           try {
-            const events = replay != null ? decodeReplay(replay) : await loadReplay(replayRequest!, signal);
+            inputs = replay != null ? decodeReplay(replay) : await loadReplay(replayRequest!, signal);
             if (signal.aborted) return;
-            compiled = withReplay(compiled, indexReplay(events, replayFrameRateRef.current));
           } catch (cause) {
             if (!signal.aborted) failReplay(cause);
             return;
           }
-        } else compiled = withAutoplay(compiled, autoplayFrameRateRef.current);
+        }
+        let compiled = compileForView(chartTextRef.current ?? text, level, allowEmptyChart, inputs);
+        if (inputs) {
+          try {
+            compiled = withReplay(compiled, inputs);
+          } catch (cause) {
+            if (!signal.aborted) failReplay(cause);
+            return;
+          }
+        } else compiled = withAutoplay(compiled, autoplayFrameRateRef.current, 'guide');
         mark('majview:chart-compiled');
         chartRef.current = compiled;
         const range = playbackRange(compiled, firstOffsetRef.current);
@@ -732,19 +752,13 @@ function Player({
    * 编辑器里每敲一下都要更新画面：只重编译并热换谱面。
    * 不重载音频、不回到开头、不动播放位置；编译失败（半句话）就保留上一版。
    */
-  const hotChartRef = useRef({ chartText, replayFrameRate, autoplayFrameRate });
+  const hotChartRef = useRef({ chartText, autoplayFrameRate });
   useEffect(() => {
     const textChanged = chartText !== undefined && hotChartRef.current.chartText !== chartText;
-    const samplingChanged = !Object.is(hotChartRef.current.replayFrameRate, replayFrameRate);
     const autoChanged = !Object.is(hotChartRef.current.autoplayFrameRate, autoplayFrameRate);
-    hotChartRef.current = { chartText, replayFrameRate, autoplayFrameRate };
+    hotChartRef.current = { chartText, autoplayFrameRate };
     const current = chartRef.current;
-    if (!textChanged && !current) {
-      // A pending download uses the latest rate. Retry a failed initial rate.
-      if (samplingChanged && error.replay) setReloadKey((value) => value + 1);
-      return;
-    }
-    if (!textChanged && !(current?.replay ? samplingChanged : autoChanged)) return;
+    if (!textChanged && (!current || current.replay || !autoChanged)) return;
     /**
      * 还没有成功编译过一版（第一版就编译失败，比如编辑器里刚敲了半句话）：
      * 这里必须能把状态救回来，否则 chartRef 一直是 null，
@@ -764,24 +778,14 @@ function Player({
     if (!current) return;
     let compiled = current;
     try {
-      if (textChanged) compiled = compileForView(chartText, level, allowEmptyChart);
-      if (!current.replay) compiled = withAutoplay(compiled, autoplayFrameRate);
+      if (textChanged) compiled = compileForView(chartText, level, allowEmptyChart, current.replay);
+      compiled = current.replay ? withReplay(compiled, current.replay) : withAutoplay(compiled, autoplayFrameRate, 'guide');
       if (textChanged) setTextError(null);
     } catch (err) {
       // 只有谱面和自动判定都准备好后，才替换编辑器中正在播放的版本。
       logger.current.error?.('majview', '谱面编译失败，保留上一版', err, { length: chartText?.length, level });
       setTextError((err as Error).message);
       return;
-    }
-    if (current.replay) {
-      // Resample the same physical IO at the current media time, without a second download.
-      try {
-        const inputs = samplingChanged ? indexReplay(current.replay.events, replayFrameRate) : current.replay;
-        compiled = withReplay(compiled, inputs);
-      } catch (cause) {
-        failReplay(cause);
-        return;
-      }
     }
     chartRef.current = compiled;
     const transport = transportRef.current;
@@ -805,10 +809,20 @@ function Player({
       syncVideo(true);
       frame();
     }
-  }, [chartText, level, allowEmptyChart, replayFrameRate, autoplayFrameRate, error.replay, failReplay, playing, syncVideo, frame]);
+  }, [chartText, level, allowEmptyChart, autoplayFrameRate, playing, syncVideo, frame]);
 
   // 连击跳转按结算顺序定位。回放断连时也能跳到第 n 个音符。
   const scores = useMemo(() => chart ? scoreTimeline(chart.notes) as { time: number }[] : [], [chart]);
+
+  useEffect(() => {
+    if (!chart?.replay || chartRef.current !== chart || !onReplayResultRef.current) return;
+    const { deluxe, classic, dxScore, comboState } = scoreAt(scores, scores.length);
+    const { byType, detail } = replayBreakdown(chart.notes);
+    onReplayResultRef.current({
+      dx: deluxe, classic, dxScore, comboState, byType, detail,
+      timing: replayTiming(chart), ...replaySampling(chart.replay),
+    });
+  }, [chart, scores]);
 
   // 进度条上方的谱面密度：按 Seek 条的范围切 64 根柱，和 MajdataPlay 的 ChartAnalyzer 一致
   const analyzer = useMemo(
@@ -868,10 +882,10 @@ function Player({
   // 谱面和渲染器都好了才画出来
   useEffect(() => {
     if (!boardReady || !chart) return;
-    boardRef.current?.setChart(chart, settingsRef.current);
+    boardRef.current?.setChart(chart, settingsRef.current, onlineReplay);
     setStatus((previous) => previous === 'buffering' ? previous : 'ready');
     frame();
-  }, [boardReady, chart, frame]);
+  }, [boardReady, chart, frame, onlineReplay]);
 
   // 诊断：渲染器建好后打开逐帧计时，并把采集器挂到 window 方便外部读取
   useEffect(() => {
@@ -1102,7 +1116,7 @@ function Player({
     }
     if (board && chart) {
       // 流速变了要重新算每个音符出现的时间；其他设置下一帧直接生效
-      if (next.NoteSpeed !== previous.NoteSpeed || next.TouchSpeed !== previous.TouchSpeed) board.setChart(chart, next);
+      if (next.NoteSpeed !== previous.NoteSpeed || next.TouchSpeed !== previous.TouchSpeed) board.setChart(chart, next, onlineReplay);
       else board.settings = next;
     }
     frame();
@@ -1459,6 +1473,21 @@ function Player({
       const node = target as HTMLElement | null;
       return !!node && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || node.isContentEditable === true);
     };
+    const pendingArrows = new Set<string>();
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    let fast = false;
+    const endFastForward = () => {
+      if (holdTimer !== null) clearTimeout(holdTimer);
+      holdTimer = null;
+      if (!fast) return false;
+      fast = false;
+      actionsRef.current.restoreSpeed();
+      return true;
+    };
+    const resetArrows = () => {
+      pendingArrows.clear();
+      endFastForward();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isTyping(event.target)) return;
       const actions = actionsRef.current;
@@ -1484,43 +1513,30 @@ function Player({
         return;
       }
       if (event.repeat) return;
-      // 播放中：先不跳，按住右箭头会走快放；真的快进放在 keyup，
-      // 这样长按快放就不会先触发一次 5 秒跳转
+      // 只有播放器接管的按下才有对应的跳转。切换单选项时焦点可能移到其他元素。
+      pendingArrows.add(event.code);
       if (event.code !== 'ArrowRight') return;
-      if (arrowHoldRef.current !== null) clearTimeout(arrowHoldRef.current);
-      arrowHoldRef.current = setTimeout(() => {
-        arrowHoldRef.current = null;
-        if (actions.startFastForward()) arrowFastRef.current = true;
+      if (holdTimer !== null) clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        fast = actionsRef.current.startFastForward();
       }, LONG_PRESS_MS);
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code !== 'ArrowLeft' && event.code !== 'ArrowRight') return;
-      if (event.code === 'ArrowRight' && arrowHoldRef.current !== null) {
-        clearTimeout(arrowHoldRef.current);
-        arrowHoldRef.current = null;
-      }
-      // 长按快放已经生效过：这次松手不再快进
-      if (arrowFastRef.current) {
-        arrowFastRef.current = false;
-        actionsRef.current.restoreSpeed();
-        return;
-      }
-      const transport = transportRef.current;
-      // 暂停时是 keydown 的 0.01 秒步进，这里不重复处理
-      if (!transport?.playing) return;
+      if (!pendingArrows.delete(event.code)) return;
+      // 即使松键时已在表单内，也要清理定时器并恢复原速。长按后不再跳转。
+      if (event.code === 'ArrowRight' && endFastForward()) return;
+      if (event.defaultPrevented || isTyping(event.target) || !transportRef.current?.playing) return;
       actionsRef.current.seekBy((event.code === 'ArrowRight' ? 1 : -1) * ARROW_SEEK_SEC);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', resetArrows);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      if (arrowHoldRef.current !== null) clearTimeout(arrowHoldRef.current);
-      arrowHoldRef.current = null;
-      if (arrowFastRef.current) {
-        arrowFastRef.current = false;
-        actionsRef.current.restoreSpeed();
-      }
+      window.removeEventListener('blur', resetArrows);
+      resetArrows();
     };
   }, [shortcuts]);
 

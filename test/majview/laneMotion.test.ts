@@ -100,6 +100,13 @@ describe('Game TapDrop and stars', () => {
 });
 
 describe('Game EachLineBinding', () => {
+  it('keeps each lines local to their source point even when timestamps coincide', () => {
+    const notes = compile('1/2/3/4').map((n, i) => ({ ...n, pointIndex: i >> 1 }));
+    const bindings = bindEachLines(notes);
+    expect([...bindings.keys()]).toEqual([notes[0], notes[2]]);
+    expect([...bindings.values()].map((b) => b.links.length)).toEqual([1, 1]);
+  });
+
   it('keeps one link on the second repeated head when a different star separates the copies', () => {
     const chart = compileChart({ first: 1, inote_1: '(120){4}1-5[4:1]/5-1[4:1]/1-5[4:1],E' }, 0);
     const { notes } = withReplay(chart, indexReplay([

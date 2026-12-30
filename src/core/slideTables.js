@@ -23,9 +23,9 @@ function transformSensor(sensor, rotation, mirrored) {
 /**
  * Prefer Play's predefined queues over generated geometry. A connected path
  * can also match a known shape, e.g. 1-7-5 draws the same turn as 1V75.
- * @returns {typeof tables.wifi | null}
+ * @returns {Pick<typeof tables.wifi, 'queues' | 'slideConst'> | null}
  */
-export function slideTable(code, start = code === 'wifi' ? 1 : Number(code[0])) {
+export function slideTable(code, start = code.startsWith('wifi') ? 1 : Number(code[0]), classic = false) {
   const rotation = start - 1;
   const normalized = code
     .replace(/([ABPQ])(\d)(\d)/g, '$1$2$1$3')
@@ -33,9 +33,9 @@ export function slideTable(code, start = code === 'wifi' ? 1 : Number(code[0])) 
   const mirrored = !Object.hasOwn(tables, normalized);
   const key = mirrored ? mirror(normalized) : normalized;
   if (!Object.hasOwn(tables, key)) return null;
-  const { queues, slideConst } = tables[key];
+  const { queues, slideConst, classicConst } = tables[classic && key === 'wifi' ? 'wifiClassic' : key];
   return {
-    slideConst,
+    slideConst: classic ? classicConst : slideConst,
     queues: queues.map((queue) => queue.map((area) => ({
       ...area,
       sensors: area.sensors.map((sensor) => transformSensor(sensor, rotation, mirrored)),

@@ -1,4 +1,4 @@
-import { clamp, lanePoint, slidePoint } from './geometry.js';
+import { clamp, lanePoint, slidePoint, slideShape } from './geometry.js';
 import { slideTable } from './slideTables.js';
 
 // Classic is the Game scene's default connection style. Restart the arrow
@@ -6,7 +6,7 @@ import { slideTable } from './slideTables.js';
 function connect(segments) {
   const first = segments[0].shape;
   const last = segments.at(-1).shape;
-  const bars = [], stars = [first.start], parts = [];
+  const bars = [], stars = [first.start], hiddenByPose = [0], parts = [];
   let length = 0, code = '';
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i].shape;
@@ -19,20 +19,28 @@ function connect(segments) {
       const p = { ...bar, distance: length + bar.distance };
       bars.push(p);
       stars.push(p);
+      hiddenByPose.push(bars.length);
     }
     length += s.length;
     stars.push({ ...s.end, distance: length });
+    // The guide visits each joint without crossing an extra arrow.
+    hiddenByPose.push(bars.length);
   }
-  return { ...last, code, start: first.start, bars, stars, parts, length, roundedEnd: false };
+  return { ...last, code, start: first.start, bars, stars, hiddenByPose, parts, length, roundedEnd: false };
 }
 
-const singles = new WeakMap();
-export function slidePath(start, segments) {
+const modernPaths = new WeakMap(), classicPaths = new WeakMap();
+export function slidePath(start, segments, classic = false, continuous = false) {
+  const singles = classic ? classicPaths : modernPaths;
   const single = segments.length === 1;
-  const shape = single ? segments[0].shape : connect(segments);
+  let shape = single ? segments[0].shape : connect(segments);
+  if (!single && continuous) {
+    // Perfect style spaces poses along the entire path, including joints.
+    shape = slideShape(start, shape.code.slice(1, -1), Number(shape.code.at(-1)));
+  }
   if (single && singles.has(shape)) return singles.get(shape);
   // The full chain may itself be a known slide, e.g. 1-7-5 has the table of 1V75.
-  const table = slideTable(shape.code, start) ?? generatedTable(shape);
+  const table = slideTable(shape.code, start, classic) ?? generatedTable(shape);
   const path = { ...shape, ...table };
   if (single) singles.set(shape, path);
   return path;

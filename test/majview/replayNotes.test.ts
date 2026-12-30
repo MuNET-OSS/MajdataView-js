@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { indexReplay, type ReplayEvent } from '../../src/core/replay';
+import { indexReplay, replaySampling, type ReplayEvent, type ReplayInputs } from '../../src/core/replay';
+import { createReplayClock } from '../../src/core/replayClock';
 import { addReleaseFrames } from '../../src/core/replayNoteFrames';
 import { judgeNotes } from '../../src/core/replayNotes';
 import { compileChart } from '../../src/core/simai.js';
@@ -20,12 +21,46 @@ const sampled = (fps: number, notes: Parameters<typeof judgeNotes>[0], ...events
 };
 
 describe('Game head judgment on IORecorder timestamps', () => {
+  it('counts an observed Hold release through the terminal frame even after a missed head', () => {
+    const note = { kind: 'hold', time: 0.8706, end: 1.3184, lane: 3 };
+    const frames = [883, 913, 931, 957, 971, 987, 1001, 1030, 1047, 1063, 1081, 1132, 1159, 1172, 1187, 1215, 1246, 1264];
+    const input = indexReplay(frames.map((ms, i) => ({
+      inputId: ms === 1030 || ms === 1063 ? 2 : 16,
+      time: ms / 1000, state: ms === 1030 ? 1 : ms === 1063 ? 0 : i % 2 ? 0 : 1,
+    })));
+    expect(judgeNotes([note], input).get(note)!.grade).toBe(1);
+    const clock = createReplayClock(frames.map(ms => ms / 1000), 60);
+    expect(judgeNotes([note], { ...input, clock }).get(note)).toMatchObject({ headGrade: 0, grade: 0 });
+  });
+
+  it('preserves a sub-millisecond tap when the original frame time is available', () => {
+    const note = tap(8, 1.1006);
+    // Integer milliseconds would round both input times to 1001 ms. The earlier one
+    // falls just outside the six-frame Fast Great window.
+    const times = [1.00055, 1.001];
+    expect(times.map(time => Math.round(Math.fround(time) * 1000))).toEqual([1001, 1001]);
+    expect(times.map(time => play([note], down(7, time))[0].grade)).toEqual([13, 12]);
+  });
+
+  it('uses the observed idle frame for Hold grace even when all recorded edges are identical', () => {
+    const note = hold(1.48);
+    const io = indexReplay([down(0), up(0, 1.08), down(0, 1.164)]);
+    const run = (idle: number) => {
+      const clock = createReplayClock([1, 1.08, idle, 1.116, 1.132, 1.148, 1.164], 60);
+      return judgeNotes([note], { ...io, clock }).get(note)!;
+    };
+    // The body opens at 1.1 s. A 0.1 ms difference can add one update
+    // to the release timer and push coverage below the 67% threshold.
+    expect(run(1.09995)).toMatchObject({ headGrade: 7, grade: 7 });
+    expect(run(1.10005)).toMatchObject({ headGrade: 7, grade: 3 });
+  });
+
   it('matches every inclusive tap band in both directions and times out past nine frames', () => {
     for (const direction of [-1, 1]) {
       for (const frames of [1, 2, 3, 4, 5, 6, 9]) {
         const time = direction * frames / 60;
         const grade = 7 - direction * Math.min(frames - 1, 6);
-        expect(play([tap(1, 0)], down(128, time))).toEqual([{ time, grade }]);
+        expect(play([tap(1, 0)], down(128, time))).toEqual([{ time, grade, deltaMs: expect.closeTo(time * 1000, 3) }]);
       }
       expect(play([tap()], down(0, 1 + 0.151 * direction))).toEqual([{ time: 1.15, grade: 0 }]);
     }
@@ -52,9 +87,9 @@ describe('Game head judgment on IORecorder timestamps', () => {
     const [star, path, ex, missed] = notes;
     const results = judgeNotes(notes, indexReplay([down(0, -0.3), down(129, 0.38)]));
     expect(results.size).toBe(3);
-    expect(results.get(star)).toEqual({ time: -0.3, grade: 10 });
+    expect(results.get(star)).toEqual({ time: -0.3, grade: 10, deltaMs: expect.closeTo(-50, 3) });
     expect(results.has(path)).toBe(false);
-    expect(results.get(ex)).toEqual({ time: 0.38, grade: 7 });
+    expect(results.get(ex)).toEqual({ time: 0.38, grade: 7, deltaMs: expect.closeTo(130, 3) });
     expect(results.get(missed)).toEqual({ time: 0.9, grade: 0 });
   });
 
@@ -104,8 +139,8 @@ describe('Game head judgment on IORecorder timestamps', () => {
   it('respects lane FIFO and release / re-press pairs within one millisecond', () => {
     const notes = [tap(1, 1.1), tap(), tap(1, 1.2)];
     const [second, first, third] = play(notes, down(0, 1.1), up(0, 1.1), down(0, 1.1));
-    expect(first).toEqual({ time: 1.1, grade: 1 });
-    expect(second).toEqual({ time: 1.1, grade: 7 });
+    expect(first).toEqual({ time: 1.1, grade: 1, deltaMs: expect.closeTo(100, 3) });
+    expect(second).toEqual({ time: 1.1, grade: 7, deltaMs: 0 });
     expect(third.grade).toBe(0);
     expect(play([tap(), tap(1, 1.2)], down(0, 1.2)).map((j) => j.grade)).toEqual([0, 7]);
   });
@@ -180,7 +215,7 @@ describe('Modern hold body and tail', () => {
     const [result] = play([hold()], down(128), down(0, 1.2), up(128, 1.3), up(0, 1.4),
       down(128, 1.4 + 2 / 60), up(128, 1.6), down(0, 1.7));
     expect(result).toEqual({
-      time: 2.3, grade: 6, headTime: 1, headGrade: 7,
+      time: 2.3, grade: 6, headTime: 1, headGrade: 7, deltaMs: 0,
       held: [{ start: 1, end: 1.6 }, { start: 1.7, end: 2.3 }],
     });
   });
@@ -335,4 +370,67 @@ describe('sampled Game updates', () => {
       }
     }
   });
+});
+
+describe('Game InputTimestampJudge', () => {
+  it('defaults older frame traces without a timing option to the recorded press', () => {
+    const note = tap(1, 1.014);
+    const { events, byInput, presses, clock, frameRate } = indexReplay([down(128, 1.025)], 60);
+    const legacy: ReplayInputs = { events, byInput, presses, clock, frameRate };
+    expect(judgeNotes([note], legacy).get(note)?.grade).toBe(7);
+    expect(replaySampling(legacy).inputTimestampJudge).toBe(true);
+
+    const disabled = { ...legacy, inputTimestampJudge: false };
+    expect(judgeNotes([note], disabled).get(note)?.grade).toBe(6);
+    expect(replaySampling(disabled).inputTimestampJudge).toBe(false);
+  });
+
+  it.each([0, 128])('can judge a press on channel %i on the processing frame while keeping the event time', (id) => {
+    const notes = [tap(1, 1.012), { ...tap(1, 2.012), kind: 'hold', end: 2.212 }];
+    const source = [down(id, 1.059), up(id, 1.15), down(id, 2.059)];
+    const atPress = indexReplay(source, 60);
+    const atFrame = indexReplay(source, 60, false);
+    const on = judgeNotes(notes, atPress);
+    const off = judgeNotes(notes, atFrame);
+    expect(notes.map(n => on.get(n)!.grade)).toEqual([5, 5]);
+    expect(notes.map(n => off.get(n)!.grade)).toEqual([4, 4]);
+    expect(off.get(notes[1])!.headGrade).toBe(4);
+    expect(off.get(notes[0])!.time).toBe(on.get(notes[0])!.time);
+    expect(atFrame.events).toEqual(source);
+    expect(atFrame.presses).toEqual(atPress.presses);
+    expect(atFrame.events[0].time).toBe(1.059);
+  });
+
+  it('can check a delayed mapped click on a synchronized observation trace', () => {
+    const n = tap(6, 2.70439553);
+    const event = { ...down(5, 2.766), pressTime: 2.747 };
+    const clock = createReplayClock([2.747, event.time], 60);
+    const run = (enabled: boolean) => judgeNotes([n], { ...indexReplay([event], undefined, enabled), clock }).get(n);
+    expect(run(true)).toMatchObject({ time: 2.766, grade: 5 });
+    expect(run(false)).toMatchObject({ time: 2.766, grade: 4 });
+  });
+
+  it('uses the frame gate in both modes and the second, physical-press gate only when enabled', () => {
+    const a = tap(), b = tap(2, 2);
+    // Received at 0.8667 and 2.1667. First click was early, second arrived too late.
+    const play = (flag: boolean) => judgeNotes([a, b], indexReplay([down(0, 0.845), down(1, 2.149)], 30, flag));
+    expect(play(true).get(a)?.grade).toBe(0);
+    expect(play(false).get(a)?.grade).toBe(13);
+    for (const flag of [false, true]) expect(play(flag).get(b)?.grade).toBe(0);
+  });
+
+  it('does not shift held intervals or invent latency when the recorded times anchor every frame', () => {
+    const n = hold();
+    const events = [down(0, 1.043), up(0, 1.59), down(0, 1.72), up(0, 2.28)];
+    const clock = createReplayClock(events.map(e => e.time), 60);
+    const play = (flag: boolean) => judgeNotes([n], { ...indexReplay(events, undefined, flag), clock }).get(n);
+    expect(play(false)).toEqual(play(true));
+  });
+});
+
+it('uses processing time for touch heads when timestamp judgement is disabled', () => {
+  const n = touch();
+  const event = down(16, 0.845);
+  expect(judgeNotes([n], indexReplay([event], 30)).get(n)?.grade).toBe(0);
+  expect(judgeNotes([n], indexReplay([event], 30, false)).get(n)?.grade).toBe(7);
 });

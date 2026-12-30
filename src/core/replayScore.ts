@@ -27,6 +27,59 @@ const POINTS = [
   [  0,    0,   0,   0, 0], // Miss / TooFast
 ];
 
+export const scoreCategories = ['tap', 'hold', 'slide', 'touch', 'break'] as const;
+// JudgeGrade order, using the field names returned by the single-play API.
+export const gradeNames = [
+  'miss', 'lateGood', 'lateGreat3rd', 'lateGreat2nd', 'lateGreat', 'latePerfect3rd', 'latePerfect2nd',
+  'perfect', 'fastPerfect2nd', 'fastPerfect3rd', 'fastGreat', 'fastGreat2nd', 'fastGreat3rd', 'fastGood', 'tooFast',
+] as const;
+export type JudgeInfo = Record<typeof gradeNames[number], number>;
+export type JudgeDetail = Record<typeof scoreCategories[number], JudgeInfo>;
+type Note = { kind: string; brk?: boolean };
+const bandsByRank = ['critical', 'perfect', 'perfect', 'great', 'great', 'great', 'good', 'miss'] as const;
+type GradeCounts = Record<typeof bandsByRank[number] | 'dxScore', number>;
+export type ReplayBreakdown = Record<typeof scoreCategories[number], GradeCounts>;
+
+/** Fast and Late share a result column. Miss and TooFast share the last one. */
+export function gradeBand(grade: number) {
+  return bandsByRank[Math.abs(grade - 7)];
+}
+
+// ObjectCounter classifies Break before the note kind. TouchHold belongs to Hold.
+export function scoreCategory(n: Note) {
+  if (n.brk) return BREAK;
+  if (n.kind === 'hold' || n.kind === 'touchHold') return 1;
+  if (n.kind === 'slide') return 2;
+  if (n.kind === 'touch') return 3;
+  return 0;
+}
+
+/** Group the fifteen grades into the five result columns. TooFast scores as a miss. */
+export function summarizeGrades(row: JudgeInfo): GradeCounts {
+  const counts = { critical: 0, perfect: 0, great: 0, good: 0, miss: 0, dxScore: 0 };
+  for (const [grade, name] of gradeNames.entries()) counts[gradeBand(grade)] += row[name];
+  counts.dxScore = 3 * counts.critical + 2 * counts.perfect + counts.great;
+  return counts;
+}
+
+/** Explain the DX score from the final simulated grades, independent of the uploaded play. */
+export function replayBreakdown(notes: readonly (Note & { judgement: { grade: number } })[]) {
+  const counts = scoreCategories.map(() => Array<number>(gradeNames.length).fill(0));
+  const grades = Array<number>(gradeNames.length).fill(0);
+  for (const n of notes) {
+    const { grade } = n.judgement;
+    counts[scoreCategory(n)][grade]++;
+    grades[grade]++;
+  }
+  const byType = {} as ReplayBreakdown;
+  const detail = {} as JudgeDetail;
+  for (const [i, category] of scoreCategories.entries()) {
+    detail[category] = Object.fromEntries(gradeNames.map((name, j) => [name, counts[i][j]])) as JudgeInfo;
+    byType[category] = summarizeGrades(detail[category]);
+  }
+  return { counts, grades, byType, detail };
+}
+
 /** 按结算顺序每个音符调用一次。地雷躲开或踩中也按最终等级计分。 */
 export function createScoreAccumulator() {
   let combo = 0, dxScore = 0, base = 0, classicBonus = 0, deluxeBonus = 0;
@@ -69,28 +122,53 @@ export function replayAccuracy(score: ReplayScore | undefined, totals: readonly 
   };
 }
 
-/** Ten-thousandths of a percentage point as displayed by Game's ObjectCounter. */
-export function displayedDeluxe(rate: number, score: ReplayScore | undefined, totals: readonly number[]) {
-  const scaled = rate * 10000;
-  if (!score?.deluxeBonus || !totals[BREAK] || Math.abs(scaled - Math.round(scaled)) > 2 * Number.EPSILON * scaled)
-    return Math.floor(scaled);
+const DECIMAL_SCALE = 10n ** 28n;
 
-  // Near a truncation boundary, reproduce the two Decimal divisions at
-  // 28 places. Addition keeps the greater of the two fractional scales.
-  const maxBase = BigInt(maxBaseScore(totals)), maxBonus = 10000n * BigInt(totals[BREAK]);
-  let scale = 10n ** 28n;
-  let base = (BigInt(score.base) * scale + maxBase / 2n) / maxBase;
-  let bonus = (BigInt(score.deluxeBonus) * scale + maxBonus / 2n) / maxBonus;
+// All ObjectCounter ratios fit Decimal's 96-bit coefficient at scale 28.
+// Each division rounds independently, with a midpoint going to the even digit.
+function decimalRatio(points: number, total: number) {
+  if (!points) return 0n;
+  const numerator = BigInt(points) * DECIMAL_SCALE, denominator = BigInt(total);
+  const quotient = numerator / denominator, twiceRemainder = 2n * (numerator % denominator);
+  return twiceRemainder > denominator || (twiceRemainder === denominator && quotient % 2n === 1n)
+    ? quotient + 1n : quotient;
+}
+
+function gamePercent(base: bigint, bonus = 0n) {
+  if (!base && !bonus) return 0;
+  // Decimal division strips trailing zeros. Addition preserves the larger
+  // scale, even when the sum itself has more trailing zeros.
+  let scale = DECIMAL_SCALE;
   while (scale > 1n && base % 10n === 0n && bonus % 10n === 0n) {
     base /= 10n;
     bonus /= 10n;
     scale /= 10n;
   }
-  // Fit the percentage into Decimal's 96-bit coefficient before ToDouble.
+  // Multiplying by 100 can require dropping one or both of the added zeros.
   let percent = (base + bonus) * 100n;
   while (percent >= (1n << 96n)) {
     percent /= 10n;
     scale /= 10n;
   }
-  return Math.floor(Number(percent) / Number(scale) * 10000);
+  // Decimal.ToDouble converts the low 64 and high 32 bits separately.
+  const low = Number(BigInt.asUintN(64, percent)), high = Number(percent >> 64n);
+  return (low + high * 2 ** 64) / Number(scale);
+}
+
+/** Match the doubles uploaded by Game's ObjectCounter.UpdateAccRate and GetPlayRecord. */
+export function gameAccuracy(score: ReplayScore | undefined, totals: readonly number[]) {
+  const maxBase = maxBaseScore(totals);
+  if (!score || !maxBase) return { classic: 0, deluxe: 0 };
+  const base = decimalRatio(score.base, maxBase);
+  const classic = score.classicBonus ? decimalRatio(score.base + score.classicBonus, maxBase) : base;
+  const bonus = decimalRatio(score.deluxeBonus, (totals[BREAK] * 100 || 1) * 100);
+  return { classic: gamePercent(classic), deluxe: gamePercent(base, bonus) };
+}
+
+/** Ten-thousandths of a percentage point as displayed by Game's ObjectCounter. */
+export function displayedDeluxe(rate: number, score: ReplayScore | undefined, totals: readonly number[]) {
+  const scaled = rate * 10000;
+  if (!score?.deluxeBonus || !totals[BREAK] || Math.abs(scaled - Math.round(scaled)) > 2 * Number.EPSILON * scaled)
+    return Math.floor(scaled);
+  return Math.floor(gameAccuracy(score, totals).deluxe * 10000);
 }
