@@ -1,11 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { indexReplay } from '../../src/core/replay';
 import { withReplay } from '../../src/core/replayChart';
-import { createScoreAccumulator, displayedDeluxe, replayAccuracy } from '../../src/core/replayScore';
+import { createScoreAccumulator, displayedDeluxe, gameAccuracy, gradeBand, replayAccuracy, replayBreakdown } from '../../src/core/replayScore';
+import { gradeNames, scoreCategories, summarizeGrades } from '../../src/replay';
 import { compileChart } from '../../src/core/simai.js';
 import { scoreAt, scoreTimeline, upperBound } from '../../src/core/timeline.js';
 
 describe('replay scoring (MajdataPlay ObjectCounter)', () => {
+  it('groups Fast and Late into the same result bands for timing points and score totals', () => {
+    expect(gradeNames.map((_, grade) => gradeBand(grade))).toEqual([
+      'miss', 'good', 'great', 'great', 'great', 'perfect', 'perfect',
+      'critical', 'perfect', 'perfect', 'great', 'great', 'great', 'good', 'miss',
+    ]);
+  });
+
+  it('preserves all fifteen named grades while grouping TouchHold and Break like the score counter', () => {
+    const notes = Array.from({ length: 15 }, (_, grade) => ({ kind: 'tap', judgement: { grade } }));
+    const { byType, detail } = replayBreakdown([
+      ...notes,
+      { kind: 'touchHold', judgement: { grade: 6 } },
+      { kind: 'slide', brk: true, judgement: { grade: 14 } },
+      { kind: 'touch', judgement: { grade: 10 } },
+    ]);
+    expect(Object.keys(detail)).toEqual(scoreCategories);
+    expect(Object.keys(detail.tap)).toEqual(gradeNames);
+    expect(Object.values(detail.tap)).toEqual(Array(15).fill(1));
+    expect(byType.tap).toEqual({ critical: 1, perfect: 4, great: 6, good: 2, miss: 2, dxScore: 17 });
+    expect(detail.hold.latePerfect2nd).toBe(1);
+    expect(detail.break.tooFast).toBe(1);
+    expect(detail.break.miss).toBe(0);
+    expect(detail.touch.fastGreat).toBe(1);
+    expect(Object.values(detail.slide).every(value => value === 0)).toBe(true);
+    for (const kind of scoreCategories) expect(summarizeGrades(detail[kind])).toEqual(byType[kind]);
+  });
+
   it.each([
     [0, 500], [1, 1000], [2, 1500], [3, 500],
   ])('weights ordinary category %i at every grade', (category, full) => {
@@ -63,6 +91,33 @@ describe('replay scoring (MajdataPlay ObjectCounter)', () => {
     expect(replayAccuracy(undefined, [0, 0, 0, 0, 0])).toEqual({ classic: 0, deluxe: 0 });
   });
 
+  it('matches the exact doubles from ObjectCounter for both prefix and uploaded accuracy', () => {
+    // Reference values from C# UpdateAccRate for this six-note chart.
+    const add = createScoreAccumulator();
+    const totals = [1, 1, 1, 1, 2];
+    const first = add(4, 7);
+    add(0, 7);
+    const third = add(1, 7);
+    add(2, 7);
+    add(3, 7);
+    const last = add(4, 6);
+    expect(gameAccuracy(first, totals)).toEqual({ classic: 30.58823529411765, deluxe: 29.911764705882355 });
+    expect(gameAccuracy(third, totals)).toEqual({ classic: 48.23529411764705, deluxe: 47.55882352941176 });
+    expect(gameAccuracy(last, totals)).toEqual({ classic: 101.76470588235293, deluxe: 100.875 });
+    expect(gameAccuracy(undefined, totals)).toEqual({ classic: 0, deluxe: 0 });
+    expect(gameAccuracy(first, [0, 0, 0, 0, 0])).toEqual({ classic: 0, deluxe: 0 });
+  });
+
+  it('keeps both game rates identical on a chart without breaks', () => {
+    const add = createScoreAccumulator();
+    const totals = [7, 0, 0, 0, 0];
+    expect(gameAccuracy(add(0, 0), totals)).toEqual({ classic: 0, deluxe: 0 });
+    add(0, 7);
+    const score = add(0, 7);
+    expect(gameAccuracy(score, totals)).toEqual({ classic: 28.57142857142857, deluxe: 28.57142857142857 });
+    expect(replayAccuracy(score, totals)).toEqual({ classic: 200 / 7, deluxe: 200 / 7 });
+  });
+
   it('preserves the exact rate while displaying the Mono counter at a recurring decimal boundary', () => {
     const add = createScoreAccumulator();
     add(4, 2);
@@ -70,6 +125,7 @@ describe('replay scoring (MajdataPlay ObjectCounter)', () => {
     const score = add(4, 2), totals = [0, 0, 0, 0, 7];
     const { deluxe } = replayAccuracy(score, totals);
     expect(deluxe).toBe(21.6);
+    expect(gameAccuracy(score, totals).deluxe).toBe(21.599999999999998);
     expect(displayedDeluxe(deluxe, score, totals)).toBe(215999);
     expect(displayedDeluxe(0, undefined, totals)).toBe(0);
     const perfect = createScoreAccumulator()(4, 7);

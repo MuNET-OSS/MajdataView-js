@@ -112,6 +112,17 @@ function interpolateRotation(a, b, t) {
   return a + 2 * Math.atan2(t * Math.sin(delta / 2), 1 - t + t * dot);
 }
 
+const guidePoseIndex = (path, progress) => f32((path.stars.length - 1) * progress);
+
+// Ordinary paths have one pose per arrow between the start and end.
+// Connections also have joint poses, so use their cumulative counts.
+export function guideHiddenArrows(n, progress) {
+  const path = n.slidePath;
+  if (path.wifi || n.mine || n.end <= n.travel) return;
+  const pose = Math.floor(guidePoseIndex(path, progress));
+  return path.hiddenByPose?.[pose] ?? Math.min(pose, path.bars.length);
+}
+
 // SingleSlideBase moves by pose index, including the two endpoints and every
 // joint. The angular interpolation takes the shorter arc, as Quaternion.Slerp does.
 export function guidePose(path, progress, branch = 0) {
@@ -120,7 +131,7 @@ export function guidePose(path, progress, branch = 0) {
     return { x: a.x + (b.x - a.x) * progress, y: a.y + (b.y - a.y) * progress, angle: b.angle };
   }
   const poses = path.stars;
-  const position = f32((poses.length - 1) * progress);
+  const position = guidePoseIndex(path, progress);
   const index = Math.min(Math.floor(position), poses.length - 2);
   const t = position - index;
   const a = poses[index], b = poses[index + 1];
@@ -151,15 +162,17 @@ export function hiddenArrows(n, time, progress) {
 // SlideBarFadeIn enables every renderer before the sensor pass. Bars erased
 // before its final update reappear on the next fade update. HideBar never
 // revisits them, so they remain a separate visible prefix until End.
-export function restoredArrows(n, time, speed, fps) {
+/** @param {readonly import('./playbackRecord').PlaybackFrame[]} [frames] Original update times. */
+export function restoredArrows(n, time, speed, fps, frames = undefined) {
   const events = n.judgement?.slideProgress;
-  if (!fps || !events?.length) return 0;
+  if ((!fps && !frames) || !events?.length) return 0;
   const start = fadeStart(n, speed), complete = fullOpacityTime(n);
   const first = f32(events[0].time);
   if (first >= start && first > complete) return 0;
   const end = upperBound(events, time, (event) => {
     const at = f32(event.time);
     if (at >= start && at > complete) return Infinity;
+    if (frames) return frames[event.frameIndex + 1]?.time ?? Infinity;
     return (Math.round(event.time * fps) + 1) / fps;
   });
   return events[end - 1]?.hidden ?? 0;

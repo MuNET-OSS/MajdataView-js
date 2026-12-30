@@ -1,4 +1,4 @@
-// Read the modern judge queues in Assets/Scripts/Scenes/Game/Utils/SlideTables.cs.
+// Read the modern and classic judge queues in Assets/Scripts/Scenes/Game/Utils/SlideTables.cs.
 // The same table serves all rotations and, where appropriate, the mirrored slide.
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -21,8 +21,9 @@ function parseArea(args) {
 
 function parseTable(body, code) {
   const slideConst = Number(body.match(/\bConst\s*=\s*([\d.]+)f/)?.[1]);
+  const classicConst = code.startsWith('wifi') ? slideConst : Number(body.match(/\bClassicConst\s*=\s*([\d.]+)f/)?.[1]);
   const queues = [];
-  const names = code === 'wifi' ? ['Left', 'Center', 'Right'] : ['JudgeQueue'];
+  const names = code.startsWith('wifi') ? ['Left', 'Center', 'Right'] : ['JudgeQueue'];
   for (const [, name, args] of body.matchAll(/\b(JudgeQueue|Left|Center|Right)\s*=|BuildSlideArea\(([^()]*)\)/g)) {
     if (name) {
       if (name !== names[queues.length]) throw Error('Unexpected queue order: ' + code);
@@ -31,12 +32,12 @@ function parseTable(body, code) {
       queues.at(-1).push(parseArea(args.trim()));
     }
   }
-  if (!(slideConst > 0) || queues.length !== names.length ||
-      queues.some((queue) => queue.length < 2 || !queue.at(-1).last) ||
+  if (!(slideConst > 0 && classicConst > 0) || queues.length !== names.length ||
+      queues.some((queue) => queue.length < 2 || (!queue.at(-1).last && !(code === 'wifiClassic' && queue === queues[1]))) ||
       queues.flat().length !== body.match(/\bBuildSlideArea\b/g)?.length) {
     throw Error('Invalid slide table: ' + code);
   }
-  return { slideConst, queues };
+  return { slideConst, classicConst, queues };
 }
 
 export function generateSlideTables(filename) {
@@ -53,5 +54,8 @@ export function generateSlideTables(filename) {
     throw Error('Expected the predefined slide and WiFi tables in ' + filename);
   }
   tables.wifi = parseTable(wifi, 'wifi');
+  const classic = source.match(/\bWIFISLIDE_JUDGE_QUEUE_CLASSIC\s*=\s*new StaticWifiTable\s*\{[^;]+\};/)?.[0];
+  if (!classic) throw Error('Expected the Classic WiFi table');
+  tables.wifiClassic = parseTable(classic, 'wifiClassic');
   writeFileSync(output, JSON.stringify(tables) + '\n');
 }

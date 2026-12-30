@@ -291,6 +291,8 @@ describe('SlideOK', () => {
     expect(slideResultTexture('str_r', 0, sprites)).toBe('miss_str_r');
     expect(slideResultTexture('wifi_d', 14, sprites)).toBe('toofast_wifi_d');
     expect(slideResultTexture('str_l', 11, sprites)).toBe('just_str_l_fast_gr');
+    expect(slideResultTexture('str_l', 8, sprites)).toBe('just_str_l_fast_p');
+    expect(slideResultTexture('wifi_u', 6, sprites)).toBe('just_wifi_u_late_p');
     expect(slideResultTexture('curv_l', 7, sprites)).toBe('just_curv_l_p');
     expect(slideResultTexture('curv_l', 7, {})).toBe('just_curv_l');
     expect(slideResultTexture('curv_l', 1, {})).toBe('judge_text_good');
@@ -303,6 +305,6 @@ it('draws every WiFi arrow and guide with a valid atlas key, including break min
     expect(result.bars.length).toBeGreaterThanOrEqual(11);
     for (const [key] of [...result.bars, ...result.stars]) expect(sprites).toHaveProperty(key);
   }
-  expect(sprites.star.slice(5, 7)).toEqual([139, 139]);
+  expect(sprites.star.slice(5, 7)).toEqual([126, 126]);
   expect(sprites.slide.slice(5, 7)).toEqual([70, 94]);
 });

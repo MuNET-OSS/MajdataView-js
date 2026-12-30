@@ -2,19 +2,19 @@ import { NOTE_APPEAR_RATE, drawBreak, drawShine, variant } from './noteStyle.js'
 import { bindEachLines, drawLaneNote } from './laneMotion.js';
 import { createShineMesh, setSpriteFrame } from './spriteMaterial.js';
 import { buildTouchStacks, drawTouch, drawTouchBorders, TouchHoldBorders } from './touchMotion.js';
-import { Application, Assets, Container, Mesh, MeshGeometry, Rectangle, Sprite, Texture } from 'pixi.js';
+import { Application, Assets, Container, Mesh, MeshGeometry, Rectangle, Sprite, Texture, earcut } from 'pixi.js';
 import animations from './generated/effects.json' with { type: 'json' };
 import { sampleEffectSprite } from './effectSampling.js';
 import { addJudgeFallbacks } from './effects.js';
 import { createHanabiRays } from './hanabi.js';
-import { drawReplayInputs, replayFeedback } from './replayFeedback.js';
+import { drawReplayInputs, replayFeedback, sensorPolygons } from './replayFeedback.js';
 import { displayedDeluxe } from './replayScore';
 import { sensorPoint } from './geometry.js';
 import {
   displayIndex, gameFrameRate, hanabiTimeline, judgementTime, lowerBound, noteLoadOrder, upperBound, scoreTimeline, scoreAt,
 } from './timeline.js';
 import {
-  guideAlpha, guidePose, hiddenArrows, restoredArrows, slideFadeComplete, slideFadeIn, slideProgress,
+  guideAlpha, guideHiddenArrows, guidePose, hiddenArrows, restoredArrows, slideFadeComplete, slideFadeIn, slideProgress,
   slideResultAlpha, slideResultBrightness, slideResultPriority, slideResultTexture,
 } from './slideMotion.js';
 
@@ -131,6 +131,24 @@ class Layer {
   }
 }
 
+// Triangulate each outline once. All lanes share the same five meshes,
+// independently of the loaded skin and the current replay.
+function createSensorLayer(parent) {
+  const textures = {}, geometries = {};
+  for (const [area, points] of Object.entries(sensorPolygons)) {
+    textures[area] = Texture.WHITE;
+    geometries[area] = new MeshGeometry({
+      positions: new Float32Array(points),
+      indices: new Uint32Array(earcut(points)),
+    });
+  }
+  const layer = new Layer(parent, textures, geometries);
+  layer.container.once('destroyed', () => {
+    for (const geometry of Object.values(geometries)) geometry.destroy();
+  });
+  return layer;
+}
+
 // 判定盘设计尺寸是 1080，再高的分辨率看不出区别
 const MAX_PIXELS = 1440;
 
@@ -163,7 +181,7 @@ export class Board {
   static async create(host, preference, skinBase, ui = {}) {
     const options = {
       backgroundAlpha: 0,
-      // 画的全是贴图，边缘靠贴图自带的透明过渡，不需要 MSAA；手机上省不少填充开销
+      // 音符边缘靠贴图自带的透明过渡，关闭 MSAA 可减少手机上的填充开销
       antialias: false,
       autoStart: false,
       width: 540,
@@ -255,7 +273,8 @@ export class Board {
     /** 隐藏所有音符（编辑器里的开关 / 按住 Alt） */
     this.hideNotes = false;
   }
-  setChart(chart, settings) {
+  setChart(chart, settings, onlineReplay = false) {
+    this.onlineReplay = onlineReplay;
     this.chart = chart;
     this.settings = settings;
     this.index = displayIndex(chart.notes, settings, gameFrameRate(chart), !!chart.autoplayFrameRate);
@@ -264,6 +283,12 @@ export class Board {
     this.fires = hanabiTimeline(chart.notes);
     this.scores = scoreTimeline(chart.notes);
     this.feedback = chart.replay ? replayFeedback(chart.replay, chart.notes) : null;
+    if (this.feedback && !this.sensors) {
+      // Overlay the notes and effects, keeping the physical buttons on top.
+      this.sensors = createSensorLayer(this.root);
+      this.buttons = new Layer(this.root, this.skin);
+      this.layers.push(this.sensors, this.buttons);
+    }
     this.lastCount = -1;
   }
   /** 打开/关闭逐帧诊断（开发期用） */
@@ -312,7 +337,7 @@ export class Board {
       // SlideOK separates simultaneous labels into grade bands. Within a
       // band the stable sort keeps the same priority as the loaded slide.
       for (const e of results.sort(resultOrder)) this.slide(e.n, time, e.speed);
-      if (this.feedback && !this.hideNotes) drawReplayInputs(this.effects, this.feedback, time);
+      if (this.feedback && !this.hideNotes) drawReplayInputs(this, this.feedback, time);
       const count = upperBound(this.scores, time, (entry) => entry.time);
       const combo = this.scores[count - 1]?.score.combo ?? 0;
       if (this.combo) this.combo.hidden = !this.settings.Combo || combo === 0;
@@ -320,10 +345,13 @@ export class Board {
         const { counts, totals, classic, deluxe, dxScore } = scoreAt(this.scores, count);
         if (this.comboValue) this.comboValue.textContent = combo ? String(combo) : '';
         if (this.counter) writeCounter(this.counter, COUNTER_KINDS.map((name, i) => [name, counts[i] + '/' + totals[i]]));
+        // During play the Game HUD truncates. Once all notes in an online
+        // replay settle, use the same precision as the individual score page.
+        const final = this.onlineReplay && count === this.scores.length;
         if (this.summary) writeCounter(this.summary, [
           ['All', count + '/' + this.scores.length],
-          ['FiNALE', (Math.floor(classic * 100) / 100).toFixed(2) + '%'],
-          ['DELUXE', (displayedDeluxe(deluxe, this.scores[count - 1]?.score, totals) / 10000).toFixed(4) + '%'],
+          ['FiNALE', (final ? classic.toFixed(4) : (Math.floor(classic * 100) / 100).toFixed(2)) + '%'],
+          ['DELUXE', (final ? deluxe : displayedDeluxe(deluxe, this.scores[count - 1]?.score, totals) / 10000).toFixed(4) + '%'],
           ...(this.chart.replay ? [['DX Score', String(dxScore)]] : []),
         ]);
         this.lastCount = count;
@@ -372,8 +400,10 @@ export class Board {
     // Legacy atlases provide only one set of WiFi mine bars.
     const trackStyle = path.wifi && n.mine && n.brk && !this.skin.wifi_break_mine_0 ? '_mine' : style;
     const progress = slideProgress(n, time);
-    const first = hiddenArrows(n, time, progress);
-    const restored = first && restoredArrows(n, time, speed, gameFrameRate(this.chart));
+    const guided = this.chart?.slideErase === 'guide' && !this.chart.replay ? guideHiddenArrows(n, progress) : undefined;
+    const first = guided ?? hiddenArrows(n, time, progress);
+    const restored = guided === undefined && first
+      ? restoredArrows(n, time, speed, gameFrameRate(this.chart), this.chart.replay?.frames) : 0;
     const gap = first - restored;
     const glow = n.brk && slideFadeComplete(n, time);
     // Draw both visible ranges backwards so the first pass of a loop covers the second one.

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The ring meshes skip the transparent centre. Bound each half of a 96 px
@@ -34,7 +35,8 @@ export async function packNoteRings(sharp, skin, source, atlas) {
   const pageFile = (i) => join(skin, 'atlas-' + i + '.webp');
   const read = (file) => sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const [page, x, y, , , w, h] = atlas.sprites.outline;
-  const outline = await read(join(source, 'outline.png'));
+  const primary = join(source, 'outline.png');
+  const outline = await read(existsSync(primary) ? primary : join(source, 'outline2.png'));
   if (outline.info.width !== w || outline.info.height !== h) throw Error('Unexpected outline dimensions');
 
   // The old 976 px trim sits at the right edge. Keep all other frames at

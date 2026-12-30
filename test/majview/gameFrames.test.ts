@@ -20,8 +20,8 @@ function changes(counts: number[]) {
 function layer() {
   return {
     count: 0, x: 0, y: 0, angle: 0,
-    draw(_key: string, x: number, y: number, angle = 0, sx = 1, _sy = sx, alpha = 1) {
-      if (alpha <= 1e-6 || Math.abs(sx) <= 1e-6) return;
+    draw(_key: string, x: number, y: number, angle = 0, sx = 1, sy = sx, alpha = 1) {
+      if (alpha <= 1e-6 || Math.abs(sx) <= 1e-6 || Math.abs(sy) <= 1e-6) return;
       this.count++;
       if (this.count > 1) return;
       this.x = x;
@@ -39,6 +39,77 @@ function slidePresses(fps: number) {
   }
   return events;
 }
+
+function visibleBars(chart: ReturnType<typeof compileChart>, time: number) {
+  const note = chart.notes.find(n => n.kind === 'slide')!;
+  const target = { chart, skin: sprites, trails: layer(), stars: layer(), slideOk: layer() };
+  Board.prototype.slide.call(target, note, time, 10);
+  return target.trails.count;
+}
+
+describe('Chart preview slide erasure', () => {
+  const compile = (token: string) => compileChart({ inote_1: '(172){1},,{8}' + token + ',' }, 0);
+
+  it.each(['1-5', '1-5b', '2^4', '1>6', '1<6', '1v1', '1V75', '1s5', '1z5', '1p5', '1q6', '1pp4', '1qq6', '1Q892K8'])(
+    'clears one arrow per guide pose on %s, including after seeking back', token => {
+      const preview = withAutoplay(compile(token + '[8:28]'), 60, 'guide');
+      const note = preview.notes.find(n => n.kind === 'slide')!;
+      const count = note.slidePath.bars.length;
+      const step = (note.end - note.travel) / (count + 1);
+      expect(visibleBars(preview, note.end)).toBe(0);
+      for (let i = count; i >= 0; i--) {
+        expect(visibleBars(preview, note.travel + (i + 0.25) * step)).toBe(count - i);
+      }
+    },
+  );
+
+  it('skips the joint even when a connection shares the predefined V table', () => {
+    const preview = withAutoplay(compile('1-7-5[8:28]'), 60, 'guide');
+    const note = preview.notes.find(n => n.kind === 'slide')!;
+    const at = (i: number) => note.travel + (note.end - note.travel) * (i + 0.25) / 29;
+    expect([13, 14, 15, 16, 28].map(i => visibleBars(preview, at(i)))).toEqual([14, 13, 13, 12, 0]);
+  });
+
+  it.each([60, 120, 240])('clears the inner loop and rim in step with the guide at %i Hz', fps => {
+    const raw = compile('1bp8<2b[8:28]');
+    const game = withAutoplay(raw, fps);
+    const preview = withAutoplay(raw, fps, 'guide');
+    const note = preview.notes.find(n => n.kind === 'slide')!;
+    const at = (p: number) => Math.ceil((note.travel + (note.end - note.travel) * p) * fps) / fps;
+    expect(note.slidePath.bars).toHaveLength(84);
+    expect(note.slidePath.stars).toHaveLength(87);
+    // The 16 sensor areas include runs of three arrows and runs of eight.
+    // Half the areas only cover 27 arrows. Half the guide covers 42.
+    expect(visibleBars(game, at(0.5))).toBe(84 - 27);
+    expect([0, 0.25, 0.5, 0.75, 1, 0.5, 0.25].map(p => visibleBars(preview, at(p))))
+      .toEqual([84, 63, 42, 21, 0, 42, 63]);
+    expect(preview.notes.map(n => n.judgement)).toEqual(game.notes.map(n => n.judgement));
+    // Pose 38 is the joint, not an extra arrow. Check both sides of it.
+    const pose = (i: number) => note.travel + (note.end - note.travel) * (i + 0.25) / 86;
+    expect([36, 37, 38, 39].map(i => visibleBars(preview, pose(i)))).toEqual([48, 47, 47, 46]);
+  });
+
+  it.each([['1p8<2', 84], ['1-5', 19]] as const)('keeps the %s replay on its own sensor events', (token, bars) => {
+    const raw = compile(token + '[8:28]');
+    const empty = withReplay(raw, indexReplay([], 120));
+    const touched = withReplay(raw, indexReplay([
+      { time: 3.2, inputId: 0, state: 1 }, { time: 3.3, inputId: 0, state: 0 },
+    ], 120));
+    expect(visibleBars(empty, 6)).toBe(bars);
+    expect(visibleBars(touched, 6)).toBe(bars - 4);
+    expect(visibleBars(touched, 3.1)).toBe(bars);
+  });
+
+  it.each(['1w5[8:28]', '1w5b[8:28]', '1w5m[8:28]', '1-5m[8:28]', '1p8<2[8:28]m', '1-5[0##0]', '1p8<2[0##0]'])(
+    'preserves Game events on WiFi, mines and zero duration slides: %s', token => {
+      const raw = compile(token);
+      const game = withAutoplay(raw), preview = withAutoplay(raw, 60, 'guide');
+      for (const time of [2.85, 3, 4.5, 5.6, 7.5, 8]) {
+        expect(visibleBars(preview, time)).toBe(visibleBars(game, time));
+      }
+    },
+  );
+});
 
 describe('Game Play Mode frame traces', () => {
   it.each(frames)('$token at $fps Hz ($mode)', (ref) => {

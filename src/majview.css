@@ -13,7 +13,8 @@
   height: 100%;
   position: relative;
   isolation: isolate;
-  overflow: hidden;
+  /* 放大的背景会超出容器。聚焦进度条时只允许页面滚动，避免把判定盘和计数器一起移出视口。 */
+  overflow: clip;
   border-radius: var(--radius-xl, .75rem);
   background: #0b0e13;
 }

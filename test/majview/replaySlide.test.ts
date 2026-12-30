@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { indexReplay, type ReplayEvent } from '../../src/core/replay';
+import { createReplayClock } from '../../src/core/replayClock';
 import { judgeSlide } from '../../src/core/replaySlide';
 import { compileChart } from '../../src/core/simai.js';
 import { hiddenArrows } from '../../src/core/slideMotion.js';
@@ -14,6 +15,22 @@ const up = (inputId: number, time: number): ReplayEvent => ({ inputId, time, sta
 const press = (inputId: number, start: number, end: number) => [down(inputId, start), up(inputId, end)];
 
 describe('Game slide replay', () => {
+  it('judges on the update after the final contact and counts down using the observed deltas', () => {
+    const note = slide('1-5');
+    const inputs = indexReplay([
+      ...press(0, 0.5, 1.55), ...press(8, 1.6, 1.75), ...press(16, 1.9, 2.2),
+      ...press(12, 2.15, 2.25), ...press(4, 2.608, 2.71), ...press(10, 2.627, 2.645),
+      ...press(10, 2.658, 2.698), ...press(31, 2.78, 2.8),
+    ]);
+    const clock = createReplayClock(inputs.events.map(e => e.time), 60);
+    expect(judgeSlide(note, inputs).grade).toBe(7);
+    // C# SingleSlideBase: contact at 2.608, Judge at 2.627 (LateGreat),
+    // then the 152 ms wait elapses at 2.780 and End runs at 2.800.
+    const result = judgeSlide(note, { ...inputs, clock });
+    expect(result.slideProgress!.at(-1)).toEqual({ time: 2.608, hidden: 19 });
+    expect(result).toMatchObject({ grade: 4, time: 2.8 });
+  });
+
   it('checks the first slide sensor on the same 50 ms boundary as the Game clock', () => {
     const { notes } = compileChart({ first: '2.55', inote_1: '(150){16},1?-3[2:1],E' }, 0);
     const result = judgeSlide(notes[0], indexReplay([...press(9, 2.558, 2.602), ...press(2, 3.6, 4)], 120));
@@ -269,4 +286,15 @@ describe('fixed-rate slide replay', () => {
     expect(hit.time).toBeLessThan(long.end);
     expect(() => judgeSlide({ ...line, end: Number.MAX_VALUE }, indexReplay([], 120))).toThrow();
   });
+});
+
+it('keeps the same slide sensor updates when the click timestamp rule changes', () => {
+  const note = slide('1-5');
+  const events = [
+    ...press(0, 1.401, 1.552), ...press(8, 1.619, 1.743), ...press(16, 1.902, 2.2),
+    ...press(12, 2.152, 2.25), ...press(4, 2.382, 2.489),
+  ];
+  const on = judgeSlide(note, indexReplay(events, 60));
+  expect(on.slideProgress?.length).toBeGreaterThan(0);
+  expect(judgeSlide(note, indexReplay(events, 60, false))).toEqual(on);
 });

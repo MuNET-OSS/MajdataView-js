@@ -6,14 +6,9 @@ import { compileChart, readMaidata } from '../../src/core/simai.js';
 import { hiddenArrows, slideProgress } from '../../src/core/slideMotion.js';
 import { scoreAt, scoreTimeline, soundEvents } from '../../src/core/timeline.js';
 
-it('plays the sample trace from either mmfcapi timestamp format with identical results', () => {
+it('plays the sample trace using the supplied frame clock', () => {
   const original = compileChart(readMaidata(chart), 0);
-  const play = withReplay(original, indexReplay(decodeReplay(replay)));
-  const ticks = replay.map(({ version, inputId, state, timestampMs }) => ({
-    version, inputId, state, timestampTicks: timestampMs! * 10000,
-  }));
-  const old = withReplay(original, indexReplay(decodeReplay({ play_record_id: '123456789abcdef012345678', records: ticks })));
-  expect(old.notes).toEqual(play.notes);
+  const play = withReplay(original, decodeReplay(replay));
   expect(play.notes.map((n) => n.judgement.grade)).toEqual([7, 7, 10, 0, 7, 7, 7, 7, 7, 7, 7, 1]);
   expect(original.notes.every((n) => !n.judgement)).toBe(true);
   const scores = scoreTimeline(play.notes);
@@ -24,10 +19,9 @@ it('plays the sample trace from either mmfcapi timestamp format with identical r
   const hidden = (time: number) => hiddenArrows(straight, time, slideProgress(straight, time));
   expect([7.24, 7.9, 7.24, 6.5].map(hidden)).toEqual([5, 19, 5, 0]);
   const sounds = soundEvents(play);
-  expect(sounds).toContainEqual({ time: 3.44, name: 'tap_great', length: 0 });
+  expect(sounds).toContainEqual({ time: Math.fround(413 / 120), name: 'tap_great', length: 0 });
   expect(sounds.filter((e) => e.time === 4).map((e) => e.name)).toEqual(['answer']);
   expect(sounds.filter((e) => e.name === 'slide').map((e) => e.time)).toEqual([7, 9]);
-  expect(soundEvents(old)).toEqual(sounds);
 });
 
 it('does not consume an adjacent zone or crash on invalid lanes from the lenient reader', () => {

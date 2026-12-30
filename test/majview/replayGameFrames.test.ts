@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import game from '../fixtures/replay/game-suite.json';
 import { Board } from '../../src/core/renderer.js';
 import { compileChart, readMaidata } from '../../src/core/simai.js';
-import { decodeReplay, indexReplay, sensorId } from '../../src/core/replay';
+import { indexReplay, sensorId } from '../../src/core/replay';
 import { withReplay } from '../../src/core/replayChart';
 import { hiddenArrows } from '../../src/core/slideMotion.js';
 import { scoreTimeline } from '../../src/core/timeline.js';
@@ -10,12 +10,12 @@ import { scoreTimeline } from '../../src/core/timeline.js';
 vi.mock('pixi.js', () => ({}));
 
 // Unity 6000.3.17f1, MajdataPlay 72f365c26. GameplayRig.Step runs the
-// NoteLoader pools, SlideUpdater and ObjectCounter on the same v1 events.
+// NoteLoader pools, SlideUpdater and ObjectCounter on the same synthetic transitions.
 // The fixture stores transitions only. Walk every update, including pauses
 // between inputs and the empty tail following the final slide timeout.
 const { fps, start, stop } = game;
-const records = game.inputs.map(([timestampMs, inputId, state]) => ({ version: 1, timestampMs, inputId, state }));
-const chart = withReplay(compileChart(readMaidata(game.chartText), 0), indexReplay(decodeReplay(records), fps));
+const records = game.inputs.map(([ms, inputId, state]) => ({ time: ms / 1000, inputId, state: state as 0 | 1 }));
+const chart = withReplay(compileChart(readMaidata(game.chartText), 0), indexReplay(records, fps));
 const frameAt = (time: number) => Math.round(time * fps);
 
 describe('full synthetic Game replay at 120 Hz', () => {
@@ -44,7 +44,7 @@ describe('full synthetic Game replay at 120 Hz', () => {
     let track = 0;
     const board = Object.assign(Object.create(Board.prototype), {
       visible: [], slideResults: [], layers: [], skin: {}, app: { render: noop },
-      summary, comboValue, base: layer, effects: layer, stars: layer, slideOk: layer,
+      summary, comboValue, base: layer, effects: layer, stars: layer, slideOk: layer, sensors: layer, buttons: layer,
       drawHanabi: noop, laneNote: noop, touch: noop,
       trails: { draw: () => { shown[track]++; } },
       slide(n: { slideOrder: number }, time: number, speed: number) {
